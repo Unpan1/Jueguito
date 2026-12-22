@@ -1,6 +1,6 @@
 # Mesa Club
 
-Plataforma web de juegos de mesa en español. Incluye dominó y póker Texas Hold’em con salas para 2 a 4 jugadores y práctica contra rivales automáticos.
+Plataforma web de juegos de mesa en español. Incluye dominó y póker Texas Hold’em con salas para 2 a 4 jugadores, y billar de carambola para dos jugadores. Hay práctica contra rivales automáticos.
 
 ## Iniciar
 
@@ -21,6 +21,8 @@ En **Mi personaje** puedes elegir piel, peinado, color de cabello, vestuario y a
 - Las salas públicas también aparecen en el catálogo de salas.
 - En dominó selecciona una ficha y el extremo donde quieras colocarla. Se roba del montón si no hay jugadas disponibles.
 - En póker las ciegas son 5 y 10 fichas. Cada partida reparte una mano con subidas de 10 fichas. Las fichas son virtuales y carecen de valor monetario.
+- En póker pulsa **Pedir reparto** para ver al crupier repartir las cartas.
+- En billar toca la mesa o ajusta la dirección y la fuerza. Golpea las dos bolas restantes con tu bola para marcar. Gana quien llegue a cinco puntos.
 
 ## Verificación y alcance
 

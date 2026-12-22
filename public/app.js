@@ -54,7 +54,7 @@ function chip(x,y,scale=1,color='#eab35f') {
 }
 function art(kind) {
   const hero=kind==='hero', w=hero?520:520, h=hero?300:205, id='art-'+kind;
-  const colors=hero?['#5133aa','#8854e8','#ad7bfa']:kind==='domino'?['#e3a445','#ffd98b','#ffebba']:['#0e665e','#219582','#64bd9d'];
+  const colors=hero?['#5133aa','#8854e8','#ad7bfa']:kind==='domino'?['#e3a445','#ffd98b','#ffebba']:kind==='carom'?['#304f93','#487fcb','#8abcf0']:['#0e665e','#219582','#64bd9d'];
   let shapes='';
   if(hero) shapes=`<g opacity=".45" fill="none" stroke="#dfc5ff" stroke-width="1.1">
       <ellipse cx="285" cy="154" rx="219" ry="111" transform="rotate(-15 285 154)"/>
@@ -75,6 +75,13 @@ function art(kind) {
     </g><ellipse cx="261" cy="179" rx="131" ry="15" fill="#a46b26" opacity=".22"/>
     <g filter="url(#${id}-shadow)">${tile(308,102,3,6,27,.93,id+'-ivory')}${tile(235,105,5,4,-27,1,id+'-ivory')}</g>
     <g fill="#fff1c3"><path d="m111 54 3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/><circle cx="402" cy="143" r="3"/></g>`;
+  else if(kind==='carom') shapes=`<g fill="none" stroke="#d0eaff" opacity=".25"><ellipse cx="260" cy="102" rx="195" ry="80"/><ellipse cx="260" cy="102" rx="215" ry="94"/></g>
+    <g transform="rotate(-8 260 104)" filter="url(#${id}-shadow)">
+      <rect x="105" y="35" width="310" height="140" rx="20" fill="#ad7541" stroke="#e7c27b" stroke-width="3"/>
+      <rect x="117" y="47" width="286" height="116" rx="10" fill="#226eae" stroke="#73bbec" stroke-width="3"/>
+      <g><circle cx="193" cy="106" r="13" fill="#fff1d1"/><circle cx="267" cy="84" r="13" fill="#efc342"/><circle cx="324" cy="123" r="13" fill="#df4e55"/></g>
+      <path d="M105 146 L181 112" stroke="#e8b96b" stroke-width="6" stroke-linecap="round"/>
+    </g>`;
   else shapes=`<g stroke="#b5f3cf" opacity=".2" fill="none">
     <ellipse cx="262" cy="110" rx="170" ry="74"/><ellipse cx="262" cy="110" rx="198" ry="91"/><ellipse cx="262" cy="110" rx="225" ry="108"/></g>
     <ellipse cx="263" cy="183" rx="130" ry="14" fill="#063e39" opacity=".35"/>
@@ -89,9 +96,11 @@ function art(kind) {
 }
 const games={
   domino:{name:'Dominó',desc:'Conecta las fichas y sé el primero en quedarte sin ellas.',tag:'Estrategia',rules:'Une una ficha a cualquiera de los extremos de la mesa. Si no puedes jugar, roba del montón o pasa cuando esté vacío. Gana quien se queda sin fichas o suma menos puntos si la partida se bloquea.'},
-  poker:{name:'Póker',desc:'Lee la mesa y forma la mejor mano de Texas Hold’em.',tag:'Cartas',rules:'Recibes dos cartas privadas. Se revelan hasta cinco cartas comunes en el flop, turn y river. En cada ronda puedes pasar, igualar, subir 10 fichas o retirarte. Gana la mejor combinación de cinco cartas entre las que siguen en juego.'}
+  poker:{name:'Póker',desc:'Lee la mesa y forma la mejor mano de Texas Hold’em.',tag:'Cartas',rules:'Pide al crupier que reparta dos cartas privadas. Se revelan hasta cinco cartas comunes. Puedes pasar, igualar, subir 10 fichas o retirarte.'},
+  carom:{name:'Billar de carambola',desc:'Apunta, calcula la fuerza y golpea las dos bolas para marcar.',tag:'Precisión',rules:'Cada jugador usa su bola blanca o amarilla. Golpea ambas bolas restantes con tu bola para sumar un punto. Si marcas, repites turno. Gana quien llegue a cinco puntos.'}
 };
 let state=null, token=localStorage.getItem('mesa-token'), page='inicio', modal=null, selectedGame='domino', selectedTile=null, busy=false, lastJSON='', avatarDraft=null;
+let aim=0, power=60, animationFrame=0, dealTimer=0;
 const app=document.querySelector('#app'), modalRoot=document.querySelector('#modal-root');
 const navItems=[['inicio','home','Inicio'],['juegos','grid','Juegos'],['salas','users','Salas'],['personaje','character','Mi personaje'],['perfil','user','Mi perfil']];
 function logo() {
@@ -195,13 +204,70 @@ function refreshStudio() {
 function pokerStage(r,g,finished) {
   const dealer={skin:'cobre',hair:'corto',hairColor:'plata',outfit:'grafito',accessory:'ninguno'};
   const cards=Array.from({length:5},(_,i)=>g.board[i]?playingCard(g.board[i]):'<span class="card-slot"></span>').join('');
-  return `<div class="poker-stage">
-    <div class="dealer-zone"><div class="dealer-portrait">${character(dealer,{dealer:true})}</div><span class="dealer-label">✦ Crupier</span></div>
+  const elapsed=g.dealing?Math.max(0,Date.now()-g.dealAt):0;
+  const flying=g.dealing?Array.from({length:r.players.length*2},(_,k)=>{
+    const seat=k%r.players.length, x=50+(seat-(r.players.length-1)/2)*Math.min(22,70/r.players.length);
+    return `<span class="flying-card" style="--target:${x}%;--delay:${k*230-elapsed}ms">✦</span>`;
+  }).join(''):'';
+  return `<div class="poker-stage ${g.dealing?'is-dealing':''}">
+    <div class="dealer-zone"><div class="dealer-portrait">${character(dealer,{dealer:true})}</div>
+      ${g.dealing?`<svg class="dealer-hands" viewBox="0 0 160 35" aria-hidden="true">
+        <g class="hand-left"><path d="M5 25 L39 9 L49 20 L15 35Z" fill="#38334e"/><path d="M38 10 Q49 2 62 7 L72 13 Q75 18 69 19 L54 16 L48 22Z" fill="#ae7554"/><path d="M36 11 L42 8 L52 21 L46 24Z" fill="#e7d7c8"/></g>
+        <g class="hand-right" transform="translate(160 0) scale(-1 1)"><path d="M5 25 L39 9 L49 20 L15 35Z" fill="#38334e"/><path d="M38 10 Q49 2 62 7 L72 13 Q75 18 69 19 L54 16 L48 22Z" fill="#ae7554"/><path d="M36 11 L42 8 L52 21 L46 24Z" fill="#e7d7c8"/></g>
+      </svg>`:''}<span class="dealer-label">✦ Crupier</span></div>
     <div class="poker-felt"><div class="felt-label">BOTE · ${g.pot} FICHAS</div><div class="board">${cards}</div></div>
     <div class="seat-row">${r.players.map((p,i)=>`<div class="seat ${!finished&&i===g.turn?'current':''} ${g.folded[i]?'folded':''}">
       <div class="seat-portrait">${character(p.avatar)}</div><strong>${esc(p.name)}${i===r.me?' · tú':''}</strong>
       <small>${g.chips[i]} fichas${g.folded[i]?' · retirado':''}</small></div>`).join('')}</div>
+    ${flying}
+    ${g.dealing?[0,1].map((_,i)=>`<span class="flying-chip" style="--delay:${2100+i*220-elapsed}ms;--chip-x:${i?54:46}%">✦</span>`).join(''):''}
   </div>`;
+}
+function caromStage(r,g,finished) {
+  const cue=g.balls[r.me], angle=aim*Math.PI/180;
+  const canAim=!finished&&!g.replay&&g.turn===r.me;
+  const colors=['white','yellow','red'];
+  return `<div class="carom-stage">
+    <div class="carom-score">${r.players.map((p,i)=>`<div class="${g.turn===i?'current':''}"><span class="ball-key ${colors[i]}"></span><strong>${esc(p.name)}</strong><b>${g.scores[i]} / 5</b></div>`).join('')}</div>
+    <div class="carom-rail"><svg class="carom-svg ${canAim?'aimable':''}" viewBox="0 0 1000 500" role="img" aria-label="Mesa de billar de carambola">
+      <defs>
+        <radialGradient id="ball-white" cx=".3" cy=".25"><stop stop-color="#fff"/><stop offset=".6" stop-color="#fff9df"/><stop offset="1" stop-color="#bdb8a8"/></radialGradient>
+        <radialGradient id="ball-yellow" cx=".3" cy=".25"><stop stop-color="#fff4a1"/><stop offset=".6" stop-color="#f5c338"/><stop offset="1" stop-color="#bc7e13"/></radialGradient>
+        <radialGradient id="ball-red" cx=".3" cy=".25"><stop stop-color="#ffafa0"/><stop offset=".6" stop-color="#e44c46"/><stop offset="1" stop-color="#a82229"/></radialGradient>
+      </defs>
+      <rect width="1000" height="500" fill="#196ba4"/>
+      <rect x="2" y="2" width="996" height="496" fill="none" stroke="#3385b7" stroke-width="4"/>
+      ${canAim?`<g class="aim-guide"><line id="aim-line" x1="${cue.x}" y1="${cue.y}" x2="${cue.x+Math.cos(angle)*180}" y2="${cue.y+Math.sin(angle)*180}" stroke="#fff" stroke-width="2" stroke-dasharray="7 7" opacity=".8"/>
+        <line id="cue-stick" x1="${cue.x-Math.cos(angle)*25}" y1="${cue.y-Math.sin(angle)*25}" x2="${cue.x-Math.cos(angle)*180}" y2="${cue.y-Math.sin(angle)*180}" stroke="#e6b77a" stroke-width="7" stroke-linecap="round"/></g>`:''}
+      ${g.balls.map((b,i)=>`<g class="table-ball" data-ball="${i}" transform="translate(${b.x} ${b.y})"><ellipse cx="3" cy="6" rx="14" ry="11" fill="#123b55" opacity=".5"/><circle r="13" fill="url(#ball-${colors[i]})"/></g>`).join('')}
+    </svg></div>
+    <p class="carom-log">${esc(g.log)}</p>
+    ${canAim?`<div class="carom-controls"><label>Dirección <input id="aim-range" type="range" min="-180" max="180" value="${aim}"></label>
+      <label>Fuerza <input id="power-range" type="range" min="10" max="100" value="${power}"><span id="power-label">${power}%</span></label>
+      <button class="btn primary" data-shoot>Golpear bola</button></div><small class="muted">También puedes tocar la mesa para apuntar.</small>`:
+      `<p class="muted">${g.replay?'Bolas en movimiento.':finished?'Partida terminada.':'Esperando al otro jugador.'}</p>`}
+  </div>`;
+}
+function animateCarom() {
+  cancelAnimationFrame(animationFrame);
+  const replay=state?.room?.game?.replay;
+  if(page!=='mesa'||!replay) return;
+  const balls=[...document.querySelectorAll('.table-ball')];
+  function frame() {
+    const pos=Math.max(0,Math.min(replay.frames.length-1,(Date.now()-replay.startedAt)*.03));
+    const a=replay.frames[Math.floor(pos)], b=replay.frames[Math.min(Math.floor(pos)+1,replay.frames.length-1)], t=pos%1;
+    balls.forEach((el,i)=>el.setAttribute('transform',`translate(${a[i][0]+(b[i][0]-a[i][0])*t} ${a[i][1]+(b[i][1]-a[i][1])*t})`));
+    if(pos<replay.frames.length-1) animationFrame=requestAnimationFrame(frame);
+  }
+  animationFrame=requestAnimationFrame(frame);
+}
+function updateAim() {
+  const cue=state?.room?.game?.balls?.[state.room.me];
+  if(!cue) return;
+  const a=aim*Math.PI/180, c=Math.cos(a), s=Math.sin(a);
+  const set=(id,values)=>{const el=document.getElementById(id); if(el) Object.entries(values).forEach(([k,v])=>el.setAttribute(k,v));};
+  set('aim-line',{x2:cue.x+c*180,y2:cue.y+s*180});
+  set('cue-stick',{x1:cue.x-c*25,y1:cue.y-s*25,x2:cue.x-c*180,y2:cue.y-s*180});
 }
 function dominoTile(a,b,cls='') {
   const half=n=>`<span class="pip-half">${spots[n].map(([x,y])=>`<i style="grid-area:${y+2}/${x+2}"></i>`).join('')}</span>`;
@@ -217,12 +283,23 @@ function tablePage() {
   if(!r) return lobby();
   const g=r.game, name=games[r.kind].name;
   const top=`<div class="table-heading"><div><div class="kicker">SALA ${r.code}</div><h1>${name}</h1></div><button class="btn" data-modal="leave">${icon('back',17)} Salir de sala</button></div>`;
-  if(!g) return `${top}<section class="waiting"><div class="room-icon">${icon('users',28)}</div><h2>Esperando jugadores</h2>
-    <p>Comparte este código para invitar a tus amigos.</p><button class="room-code" data-copy="${r.code}" title="Copiar código">${r.code}</button>
+  if(!g&&r.kind==='poker') {
+    const preview={board:[],pot:0,chips:r.players.map(()=>200),folded:r.players.map(()=>false),turn:-1,dealing:false};
+    return `${top}<section class="game-table">${pokerStage(r,preview,false)}
+      <div class="waiting poker-wait"><h2>Espera el reparto</h2>
+        <p>${r.players.length>=2?'Cuando estés listo, pide al crupier que reparta.':'Esperando a otro jugador.'}</p>
+        ${r.practice?'':`<button class="room-code" data-copy="${r.code}" title="Copiar código">${r.code}</button>`}
+        <button class="btn primary" data-action="start" ${r.players.length<2?'disabled':''}>Pedir reparto ${icon('play',17)}</button>
+      </div></section>`;
+  }
+  if(!g) return `${top}<section class="waiting"><div class="room-icon">${icon('users',28)}</div><h2>${r.kind==='poker'&&r.players.length>=2?'Mesa preparada':'Esperando jugadores'}</h2>
+    ${r.kind==='poker'&&r.practice?'':`<p>Comparte este código para invitar a tus amigos.</p><button class="room-code" data-copy="${r.code}" title="Copiar código">${r.code}</button>`}
     <div class="waiting-players">${r.players.map(p=>`<span>${esc(p.name)}</span>`).join('')}</div>
-    ${r.host?`<button class="btn primary" data-action="start" ${r.players.length<2?'disabled':''}>Iniciar partida ${icon('play',17)}</button>`:'<p>El anfitrión iniciará la partida.</p>'}
+    ${r.host||r.kind==='poker'?`<button class="btn primary" data-action="start" ${r.players.length<2?'disabled':''}>${r.kind==='poker'?'Pedir reparto':'Iniciar partida'} ${icon('play',17)}</button>`:'<p>El anfitrión iniciará la partida.</p>'}
     <small>${r.players.length} de ${r.capacity} jugadores</small></section>`;
   const turn=g.turn===r.me, finished=g.status==='finished';
+  if(r.kind==='carom') return `${top}<section class="game-table">${caromStage(r,g,finished)}
+    <div class="table-actions">${finished&&!g.replay?`<span class="turn-badge">Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}</span><button class="btn primary" data-action="start" ${r.host?'':'disabled'}>Otra partida</button>`:''}</div></section>`;
   let board='', hand='', actions='';
   if(r.kind==='domino') {
     board=g.board.length?g.board.map(([a,b])=>dominoTile(a,b,'on-board')).join(''):'<span class="table-hint">La mesa está lista</span>';
@@ -234,6 +311,9 @@ function tablePage() {
       } else if(!g.legal.length) actions=`<button class="btn primary" data-action="${g.stock?'draw':'pass'}">${g.stock?'Robar ficha':'Pasar turno'}</button>`;
       else actions='<span class="muted">Selecciona una ficha para jugar.</span>';
     }
+  } else if(g.dealing) {
+    hand=playingCard(null)+playingCard(null);
+    actions='<span class="muted">El crupier está repartiendo…</span>';
   } else {
     board=Array.from({length:5},(_,i)=>g.board[i]?playingCard(g.board[i]):'<span class="card-slot"></span>').join('');
     hand=g.hand.map(playingCard).join('');
@@ -241,16 +321,16 @@ function tablePage() {
       <button class="btn" data-action="raise" ${g.chips[r.me]+g.bets[r.me]<=g.bet?'disabled':''}>Subir 10</button>
       <button class="btn" data-action="fold">Retirarse</button>`;
   }
-  const status=finished?`Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}`:turn?'Tu turno':`Turno de ${esc(r.players[g.turn].name)}`;
+  const status=g.dealing?'Repartiendo':finished?`Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}`:turn?'Tu turno':`Turno de ${esc(r.players[g.turn].name)}`;
   return `${top}<section class="game-table">
     ${r.kind==='poker'?pokerStage(r,g,finished):`
       <div class="table-players">${r.players.map((p,i)=>`<div class="player-pill ${!finished&&i===g.turn?'current':''}"><span class="mini-avatar portrait-mini">${character(p.avatar)}</span><div>${esc(p.name)}${i===r.me?' (tú)':''}<small>${g.counts[i]} fichas</small></div></div>`).join('')}</div>
       <div class="felt"><div class="felt-label">MESA DE DOMINÓ</div><div class="board">${board}</div></div>`}
     <div class="hand-area"><div class="hand-heading"><strong>Tu mano</strong><span class="turn-badge">${status}</span></div>
       <div class="hand">${hand||'<span class="muted">Sin fichas</span>'}</div>
-      <div class="table-actions">${finished?`<button class="btn primary" data-action="start" ${r.host?'':'disabled'}>Otra partida</button>`:actions}</div>
+      <div class="table-actions">${finished?`<button class="btn primary" data-action="start" ${r.host||r.kind==='poker'?'':'disabled'}>${r.kind==='poker'?'Pedir otro reparto':'Otra partida'}</button>`:actions}</div>
       ${finished&&r.kind==='poker'&&g.revealed?`<div class="reveals">${g.revealed.map((h,i)=>i!==r.me&&h?`<div><strong>${esc(r.players[i].name)}</strong><div class="hand">${h.map(playingCard).join('')}</div></div>`:'').join('')}</div>`:''}
-      ${finished&&!r.host?'<p class="muted">El anfitrión puede iniciar otra partida.</p>':''}
+      ${finished&&!r.host&&r.kind!=='poker'?'<p class="muted">El anfitrión puede iniciar otra partida.</p>':''}
     </div></section>`;
 }
 function render() {
@@ -259,6 +339,7 @@ function render() {
     (state.room?`<div class="current-room"><strong>Tu sala ${state.room.code}</strong><button class="btn primary" data-nav="mesa">Volver a la mesa</button></div>`:'')+lobby():
     page==='perfil'?profile():page==='personaje'?studio():tablePage();
   app.innerHTML=`<div class="shell">${sidebar()}<main>${topbar()}<div class="content">${state.room&&page!=='mesa'?`<div class="resume-bar"><span>Tienes una sala activa</span><button class="text-link" data-nav="mesa">Volver a la mesa ${icon('arrow',16)}</button></div>`:''}${content}</div></main></div>`;
+  animateCarom();
 }
 function showModal(type,kind) {
   modal=type;
@@ -273,7 +354,7 @@ function showModal(type,kind) {
   } else if(type==='create') {
     title='Crear sala';
     body=`<form id="create-form" class="stack-form"><label for="kind">Juego</label><select id="kind" name="kind">${Object.entries(games).map(([k,g])=>`<option value="${k}" ${selectedGame===k?'selected':''}>${g.name}</option>`).join('')}</select>
-      <label for="capacity">Jugadores</label><select id="capacity" name="capacity"><option value="2">2 jugadores</option><option value="3">3 jugadores</option><option value="4">4 jugadores</option></select>
+      <label for="capacity">Jugadores</label><select id="capacity" name="capacity"><option value="2">2 jugadores</option><option value="3" ${selectedGame==='carom'?'disabled':''}>3 jugadores</option><option value="4" ${selectedGame==='carom'?'disabled':''}>4 jugadores</option></select>
       <label class="check"><input name="private" type="checkbox" checked> Sala privada con código</label>
       <button class="btn primary">Crear sala</button></form>`;
   } else if(type==='join') {
@@ -306,6 +387,11 @@ function update(next) {
   if(key===lastJSON) return;
   const oldRoom=state?.room?.code;
   state=next; lastJSON=key;
+  clearTimeout(dealTimer);
+  if(state.room?.game?.dealing) {
+    const delay=Math.max(100,state.room.game.dealAt+3050-Date.now());
+    dealTimer=setTimeout(async()=>{try {update(await request('state'));} catch {}},delay);
+  }
   if(oldRoom && !state.room && page==='mesa') {page='salas';toast('La sala se ha cerrado.');}
   render();
 }
@@ -352,6 +438,7 @@ document.addEventListener('click',e=>{
   if(b.dataset.game) return showModal('game',b.dataset.game);
   if(b.dataset.modal) return showModal(b.dataset.modal,b.dataset.kind);
   if(b.dataset.practice) return mutate('create',{kind:b.dataset.practice,practice:true,capacity:2},true);
+  if(b.hasAttribute('data-shoot')) return mutate('action',{type:'shoot',angle:aim*Math.PI/180,power:power/100});
   if(b.dataset.join) return mutate('join',{code:b.dataset.join},true);
   if(b.dataset.tile!==undefined) {selectedTile=Number(b.dataset.tile);render();return;}
   if(b.dataset.playSide) return mutate('action',{type:'play',index:selectedTile,side:b.dataset.playSide});
@@ -367,6 +454,32 @@ document.addEventListener('submit',e=>{
   if(f.id==='join-form') return mutate('join',data,true);
   if(f.id==='name-form') return mutate('name',data);
 });
+document.addEventListener('input',e=>{
+  if(e.target.id==='aim-range') {aim=Number(e.target.value);updateAim();}
+  if(e.target.id==='power-range') {power=Number(e.target.value);document.querySelector('#power-label').textContent=power+'%';}
+});
+document.addEventListener('change',e=>{
+  if(e.target.id==='kind') {
+    const cap=document.querySelector('#capacity');
+    [...cap.options].forEach(o=>{o.disabled=e.target.value==='carom'&&o.value!=='2';});
+    if(e.target.value==='carom') cap.value='2';
+  }
+});
+let aiming=false;
+function aimAt(e) {
+  const svg=document.querySelector('.carom-svg.aimable'), cue=state?.room?.game?.balls?.[state.room.me];
+  if(!svg||!cue) return;
+  const rect=svg.getBoundingClientRect(), x=(e.clientX-rect.left)*1000/rect.width, y=(e.clientY-rect.top)*500/rect.height;
+  aim=Math.round(Math.atan2(y-cue.y,x-cue.x)*180/Math.PI);
+  const range=document.querySelector('#aim-range'); if(range) range.value=aim;
+  updateAim();
+}
+document.addEventListener('pointerdown',e=>{
+  if(e.target.closest('.carom-svg.aimable')) {aiming=true;aimAt(e);}
+});
+document.addEventListener('pointermove',e=>{if(aiming) aimAt(e);});
+document.addEventListener('pointerup',()=>{aiming=false;});
+document.addEventListener('pointercancel',()=>{aiming=false;});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
 async function init() {
   try {

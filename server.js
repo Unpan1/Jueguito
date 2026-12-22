@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startDomino, startPoker, dominoAction, pokerAction, legalDomino, botAction } from './games.js';
 import { cleanAvatar, defaultAvatar, validAvatar } from './public/characters.js';
+import {startCarom,caromAction,caromBot} from './carom.js';
 
 const root=path.dirname(fileURLToPath(import.meta.url));
 const sessions=new Map(), rooms=new Map();
 const token=()=>randomBytes(24).toString('hex');
-const games=['domino','poker'];
+const games=['domino','poker','carom'];
+const DEAL_MS=3000;
 function session(req) { return sessions.get((req.headers.authorization||'').replace(/^Bearer /,'')); }
 function roomOf(s) {return s.room && rooms.get(s.room);}
 function publicRoom(r) {
@@ -17,7 +19,7 @@ function publicRoom(r) {
 }
 function advance(r) {
   let guard=0;
-  while(r.game?.status==='playing' && r.players[r.game.turn]?.bot && guard++<500) botAction(r.game);
+  while(r.kind!=='carom' && r.game?.status==='playing' && r.players[r.game.turn]?.bot && guard++<500) botAction(r.game);
   if(r.game?.status==='finished'&&!r.credited) {
     r.credited=true;
     r.players.forEach((p,i)=>{
@@ -28,22 +30,35 @@ function advance(r) {
   }
 }
 function begin(r) {
-  r.game=r.kind==='domino'?startDomino(r.players.length):startPoker(r.players.map(()=>200));
+  r.game=r.kind==='domino'?startDomino(r.players.length):r.kind==='carom'?startCarom():startPoker(r.players.map(()=>200));
+  if(r.kind==='poker') {
+    r.dealAt=Date.now(); r.dealUntil=r.dealAt+DEAL_MS;
+    r.dealPreview={chips:[...r.game.chips],bets:[...r.game.bets],pot:r.game.pot,turn:r.game.turn};
+  }
   r.credited=false; advance(r);
 }
 function view(s) {
   const r=roomOf(s);
   let room=null;
   if(r) {
+    if(r.kind==='carom' && r.game?.status==='playing' && r.players[r.game.turn]?.bot &&
+      (!r.game.replay||Date.now()>=r.game.replay.endsAt)) {caromBot(r.game);advance(r);}
     const me=r.players.findIndex(p=>p.id===s.id), g=r.game;
-    room={...publicRoom(r),me,host:r.players[0].id===s.id,players:r.players.map((p,i)=>({
+    room={...publicRoom(r),practice:r.practice,me,host:r.players[0].id===s.id,players:r.players.map((p,i)=>({
       name:p.name,bot:!!p.bot,avatar:p.bot?botAvatar(i):cleanAvatar(sessions.get(p.id)?.avatar)
     })),game:null};
     if(g) {
       const common={turn:g.turn,status:g.status,board:g.board,log:g.log,winners:g.winners||[]};
       if(g.kind==='domino') room.game={...common,hand:g.hands[me],counts:g.hands.map(h=>h.length),stock:g.stock.length,legal:g.turn===me&&g.status==='playing'?legalDomino(g,me):[]};
-      else room.game={...common,hand:g.hands[me],chips:g.chips,bets:g.bets,pot:g.pot,bet:g.bet,stage:g.stage,folded:g.folded,allIn:g.allIn,
-        revealed:g.status==='finished'?g.hands.map((h,i)=>g.folded[i]?null:h):null};
+      else if(g.kind==='carom') room.game={...common,balls:g.balls,scores:g.scores,
+        replay:g.replay&&Date.now()<g.replay.endsAt?g.replay:null};
+      else {
+        const dealing=Date.now()<r.dealUntil;
+        room.game=dealing?{...common,...r.dealPreview,status:'playing',winners:[],board:[],hand:[],bet:10,stage:0,
+          folded:r.players.map(()=>false),allIn:r.players.map(()=>false),revealed:null,dealing:true,dealAt:r.dealAt}:
+          {...common,hand:g.hands[me],chips:g.chips,bets:g.bets,pot:g.pot,bet:g.bet,stage:g.stage,folded:g.folded,allIn:g.allIn,
+          revealed:g.status==='finished'?g.hands.map((h,i)=>g.folded[i]?null:h):null,dealing:false};
+      }
     }
   }
   return {user:{name:s.name,avatar:s.avatar,points:s.points,played:s.played,wins:s.wins},room,
@@ -88,14 +103,14 @@ async function api(req,res,url) {
     if(r) throw Error('Sal de tu sala actual primero.');
     if(!games.includes(b.kind)) throw Error('Juego desconocido.');
     const capacity=Number(b.capacity||2);
-    if(capacity<2||capacity>4||!Number.isInteger(capacity)) throw Error('Capacidad inválida.');
+    if(capacity<2||capacity>4||!Number.isInteger(capacity)||(b.kind==='carom'&&capacity!==2)) throw Error('Capacidad inválida.');
     let code; do {code=String(randomInt(100000,1000000));} while(rooms.has(code));
     const room={code,kind:b.kind,capacity,private:!!b.private,practice:!!b.practice,players:[{id:s.id,name:s.name}],game:null};
     if(room.practice) {
       for(let i=1;i<capacity;i++) room.players.push({id:'bot'+i,name:'Rival '+i,bot:true});
     }
     rooms.set(code,room); s.room=code;
-    if(room.practice) begin(room);
+    if(room.practice&&room.kind!=='poker') begin(room);
   } else if(url==='/api/join') {
     if(r) throw Error('Sal de tu sala actual primero.');
     const target=rooms.get(String(b.code).trim());
@@ -105,14 +120,17 @@ async function api(req,res,url) {
     if(r) {rooms.delete(r.code); r.players.filter(p=>!p.bot).forEach(p=>{const u=sessions.get(p.id); if(u)u.room=null;});}
     s.room=null;
   } else if(url==='/api/start') {
-    if(!r||r.players[0].id!==s.id) throw Error('Solo el anfitrión puede iniciar.');
+    if(!r||(r.kind!=='poker'&&r.players[0].id!==s.id)) throw Error('Solo el anfitrión puede iniciar.');
+    if(r.kind==='poker'&&Date.now()<r.dealUntil) throw Error('Espera a que termine el reparto.');
     if(r.game?.status==='playing') throw Error('La partida ya está en curso.');
     if(r.players.length<2) throw Error('Se necesitan dos jugadores.');
     begin(r);
   } else if(url==='/api/action') {
     if(!r?.game) throw Error('No hay partida.');
     const i=r.players.findIndex(p=>p.id===s.id);
-    if(r.kind==='domino') dominoAction(r.game,i,b);
+    if(r.kind==='poker'&&Date.now()<r.dealUntil) throw Error('Espera a que termine el reparto.');
+    if(r.kind==='carom') caromAction(r.game,i,b);
+    else if(r.kind==='domino') dominoAction(r.game,i,b);
     else pokerAction(r.game,i,b);
     advance(r);
   } else return send(res,404,{error:'Ruta desconocida.'});
