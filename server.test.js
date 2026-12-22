@@ -18,10 +18,16 @@ test('two players can join a room without seeing private hands',async()=>{
       assert.equal(res.status,200,JSON.stringify(body)); return body;
     }
     const a=await call('session',{name:'Ana'}), b=await call('session',{name:'Luis'});
+    const avatar={skin:'ébano',hair:'largo',hairColor:'plata',outfit:'verde',accessory:'gafas'};
+    const saved=await call('avatar',{avatar},a.token);
+    assert.deepEqual(saved.user.avatar,avatar);
     let v=await call('create',{kind:'poker',capacity:2,private:true},a.token);
     await call('join',{code:v.room.code},b.token);
     v=await call('start',{},a.token);
     const w=await call('state',undefined,b.token);
+    assert.deepEqual(w.room.players[0].avatar,avatar);
+    const invalid=await fetch(base+'/api/avatar',{method:'POST',headers:{Authorization:'Bearer '+a.token,'Content-Type':'application/json'},body:JSON.stringify({avatar:{...avatar,skin:'invalid'}})});
+    assert.equal(invalid.status,400);
     assert.equal(v.room.game.hand.length,2);
     assert.equal(w.room.game.hand.length,2);
     assert.equal(v.room.game.revealed,null);

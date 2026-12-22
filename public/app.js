@@ -243,8 +243,9 @@ function tablePage() {
   }
   const status=finished?`Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}`:turn?'Tu turno':`Turno de ${esc(r.players[g.turn].name)}`;
   return `${top}<section class="game-table">
-    <div class="table-players">${r.players.map((p,i)=>`<div class="player-pill ${!finished&&i===g.turn?'current':''}"><span class="mini-avatar">${esc(p.name[0])}</span><div>${esc(p.name)}${i===r.me?' (tú)':''}<small>${r.kind==='domino'?g.counts[i]+' fichas':g.chips[i]+' fichas'+(g.folded[i]?' · retirado':'')}</small></div></div>`).join('')}</div>
-    <div class="felt"><div class="felt-label">${r.kind==='poker'?'BOTE · '+g.pot+' FICHAS':'MESA DE DOMINÓ'}</div><div class="board">${board}</div></div>
+    ${r.kind==='poker'?pokerStage(r,g,finished):`
+      <div class="table-players">${r.players.map((p,i)=>`<div class="player-pill ${!finished&&i===g.turn?'current':''}"><span class="mini-avatar portrait-mini">${character(p.avatar)}</span><div>${esc(p.name)}${i===r.me?' (tú)':''}<small>${g.counts[i]} fichas</small></div></div>`).join('')}</div>
+      <div class="felt"><div class="felt-label">MESA DE DOMINÓ</div><div class="board">${board}</div></div>`}
     <div class="hand-area"><div class="hand-heading"><strong>Tu mano</strong><span class="turn-badge">${status}</span></div>
       <div class="hand">${hand||'<span class="muted">Sin fichas</span>'}</div>
       <div class="table-actions">${finished?`<button class="btn primary" data-action="start" ${r.host?'':'disabled'}>Otra partida</button>`:actions}</div>
@@ -256,7 +257,7 @@ function render() {
   if(!state) return;
   let content=page==='inicio'?catalog(true):page==='juegos'?catalog():page==='salas'?
     (state.room?`<div class="current-room"><strong>Tu sala ${state.room.code}</strong><button class="btn primary" data-nav="mesa">Volver a la mesa</button></div>`:'')+lobby():
-    page==='perfil'?profile():tablePage();
+    page==='perfil'?profile():page==='personaje'?studio():tablePage();
   app.innerHTML=`<div class="shell">${sidebar()}<main>${topbar()}<div class="content">${state.room&&page!=='mesa'?`<div class="resume-bar"><span>Tienes una sala activa</span><button class="text-link" data-nav="mesa">Volver a la mesa ${icon('arrow',16)}</button></div>`:''}${content}</div></main></div>`;
 }
 function showModal(type,kind) {
@@ -313,6 +314,12 @@ async function mutate(path,data,goTable=false) {
   busy=true;
   try {
     const next=await request(path,data);
+    if(path==='avatar') {
+      localStorage.setItem('mesa-avatar',JSON.stringify(next.user.avatar));
+      avatarDraft=cleanAvatar(next.user.avatar);
+      toast('Personaje guardado.');
+    }
+    if(path==='name') localStorage.setItem('mesa-name',next.user.name);
     if(goTable) page='mesa';
     if(path==='leave') page='salas';
     selectedTile=null; closeModal(); update(next); render();
@@ -322,12 +329,26 @@ async function mutate(path,data,goTable=false) {
 document.addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) {if(e.target.classList.contains('overlay'))closeModal();return;}
   if(b.hasAttribute('data-close')) return closeModal();
+  if(b.dataset.avatarKey) {
+    const key=b.dataset.avatarKey, value=b.dataset.avatarValue;
+    if(choices[key]?.includes(value)) {avatarDraft={...avatarDraft,[key]:value};refreshStudio();}
+    return;
+  }
+  if(b.hasAttribute('data-avatar-random')) {
+    avatarDraft=Object.fromEntries(Object.entries(choices).map(([k,v])=>[k,v[Math.floor(Math.random()*v.length)]]));
+    refreshStudio();return;
+  }
+  if(b.hasAttribute('data-avatar-reset')) {avatarDraft=cleanAvatar(state.user.avatar);refreshStudio();return;}
+  if(b.hasAttribute('data-avatar-save')) return mutate('avatar',{avatar:avatarDraft});
   if(b.dataset.copy) {
     if(navigator.clipboard) navigator.clipboard.writeText(b.dataset.copy).then(()=>toast('Código copiado.')).catch(()=>toast('Código de sala: '+b.dataset.copy));
     else toast('Código de sala: '+b.dataset.copy);
     return;
   }
-  if(b.dataset.nav) {page=b.dataset.nav; selectedTile=null; closeModal(); render(); window.scrollTo(0,0);return;}
+  if(b.dataset.nav) {
+    if(b.dataset.nav==='personaje' && page!=='personaje') avatarDraft=cleanAvatar(state.user.avatar);
+    page=b.dataset.nav; selectedTile=null; closeModal(); render(); window.scrollTo(0,0);return;
+  }
   if(b.dataset.game) return showModal('game',b.dataset.game);
   if(b.dataset.modal) return showModal(b.dataset.modal,b.dataset.kind);
   if(b.dataset.practice) return mutate('create',{kind:b.dataset.practice,practice:true,capacity:2},true);
@@ -352,7 +373,9 @@ async function init() {
     let out;
     if(token) {try {out=await request('state');}catch {token=null;localStorage.removeItem('mesa-token');}}
     if(!out) {
-      const created=await request('session',{name:'Invitado '+Math.floor(1000+Math.random()*9000)});
+      let saved=defaultAvatar;
+      try {saved=cleanAvatar(JSON.parse(localStorage.getItem('mesa-avatar')));} catch {}
+      const created=await request('session',{name:localStorage.getItem('mesa-name')||'Invitado '+Math.floor(1000+Math.random()*9000),avatar:saved});
       token=created.token; localStorage.setItem('mesa-token',token);
       const {token:_,...rest}=created; out=rest;
     }

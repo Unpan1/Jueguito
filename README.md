@@ -14,6 +14,8 @@ Abre http://localhost:3000. Para jugar desde otro dispositivo de la misma red, a
 
 ## Jugar
 
+En **Mi personaje** puedes elegir piel, peinado, color de cabello, vestuario y accesorios. Guarda el aspecto para mostrarlo en las mesas. El póker muestra a los jugadores y un crupier ilustrado. El navegador conserva el aspecto guardado para recuperar el personaje cuando se reinicia el servidor.
+
 - Pulsa un juego y elige **Practicar** para jugar contra un rival automático.
 - Para jugar con otras personas, crea una sala y comparte su código de seis dígitos. El anfitrión inicia la partida cuando haya al menos dos jugadores.
 - Las salas públicas también aparecen en el catálogo de salas.

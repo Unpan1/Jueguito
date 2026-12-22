@@ -167,6 +167,57 @@ input:not([type=checkbox]),select {border:1px solid #d9d3e2;border-radius:10px;p
 .reveals {display:flex;gap:20px;flex-wrap:wrap;margin-top:18px}
 .reveals strong {display:block;margin-bottom:8px}
 .load-error {padding:40px;text-align:center}
+.character-art {display:block;width:100%;height:auto;overflow:visible}
+.portrait-mini {overflow:hidden;display:grid;place-items:center;position:relative}
+.portrait-mini .character-art {width:145%;max-width:none;transform:translateY(11%)}
+.profile-head .portrait-mini {background:linear-gradient(145deg,#ded0ff,#8b68d5)}
+.profile-head+.text-link {margin-bottom:15px}
+.studio h1 {font-size:clamp(30px,3vw,42px);letter-spacing:-1.8px}
+.studio-intro {color:var(--muted);margin:-5px 0 22px}
+.studio-grid {display:grid;grid-template-columns:minmax(220px,.85fr) minmax(300px,1.4fr);gap:22px;align-items:start}
+.studio-preview,.studio-controls {border:1px solid var(--line);border-radius:19px;background:#fff;overflow:hidden}
+.studio-preview {padding:12px;text-align:center}
+.preview-scene {position:relative;isolation:isolate;overflow:hidden;border-radius:13px;background:radial-gradient(ellipse at 50% 40%,#b897fa,#7350c3 55%,#432b86);min-height:210px;display:flex;align-items:flex-end;justify-content:center}
+.preview-scene .character-art {position:relative;width:min(100%,310px);z-index:1;margin-top:16px}
+.preview-rings {position:absolute;width:85%;aspect-ratio:1;border:1px solid #e8d9ff55;border-radius:50%;box-shadow:0 0 0 20px #ffffff0d,0 0 0 21px #e8d9ff44,0 0 0 42px #ffffff0a,0 0 0 43px #e8d9ff33;top:8%}
+.preview-star {position:absolute;color:#f7e4af;font-size:23px}
+.preview-star.one {top:15%;left:13%}
+.preview-star.two {top:27%;right:10%;font-size:27px}
+.preview-caption {padding:13px 0}
+.preview-caption strong,.preview-caption small {display:block}
+.preview-caption strong {font:800 20px Manrope,Segoe UI,sans-serif}
+.preview-caption small {color:var(--muted);font-size:13px;margin-top:3px}
+.studio-preview .btn {width:100%}
+.studio-controls {padding:20px}
+.studio-controls fieldset {border:0;border-bottom:1px solid var(--line);padding:0 0 14px;margin:0 0 15px;min-width:0}
+.studio-controls legend {font-size:15px;font-weight:700;margin-bottom:9px}
+.options,.studio-actions {display:flex;flex-wrap:wrap;gap:7px}
+.option {border:1px solid #ded8e8;border-radius:10px;padding:7px 10px;font-size:13px;color:#625972;background:#faf9fc;text-transform:capitalize;display:flex;align-items:center;gap:6px}
+.option.chosen {border-color:#7551d0;background:#eee7ff;color:#4d299c;box-shadow:0 0 0 1px #7551d0}
+.option i {width:20px;height:20px;border-radius:50%;border:1px solid #0002}
+.studio-actions {margin-top:4px}
+.poker-stage {margin:18px 0 20px;position:relative;isolation:isolate;border-radius:22px;overflow:hidden;padding:14px clamp(10px,2vw,25px) 20px;background:radial-gradient(ellipse at 50% 0%,#514367,#27233d 58%,#1e1a30);border:1px solid #453951;color:#fff}
+.poker-stage:before {content:"";position:absolute;z-index:-1;inset:0;opacity:.2;background:repeating-linear-gradient(125deg,transparent 0 22px,#9686b0 23px 24px,transparent 25px 46px)}
+.dealer-zone {display:flex;flex-direction:column;align-items:center;position:relative;z-index:1;margin-bottom:-3px}
+.dealer-portrait {width:118px;height:105px;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;border-radius:65px 65px 12px 12px;background:radial-gradient(ellipse,#78648c,#443456);border:1px solid #b89964}
+.dealer-portrait .character-art {width:112px}
+.dealer-label {position:relative;margin-top:-1px;padding:4px 12px;border-radius:0 0 9px 9px;background:#e4bf78;color:#34233a;font-size:11px;font-weight:800;letter-spacing:.5px}
+.poker-felt {width:94%;min-height:150px;margin:0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:17px 8px;border:7px solid #b9935c;border-radius:48% / 24%;background:radial-gradient(ellipse at center,#298775,#12584e);box-shadow:0 5px 0 #74512e,0 9px 18px #100a23a0,inset 0 0 0 2px #72aa91}
+.poker-felt .board {flex-wrap:nowrap;gap:clamp(3px,1vw,10px)}
+.seat-row {display:flex;justify-content:center;gap:clamp(5px,1.5vw,20px);margin-top:22px}
+.seat {width:clamp(65px,15%,120px);min-width:0;display:flex;flex-direction:column;align-items:center;text-align:center;gap:3px}
+.seat-portrait {width:min(100%,76px);aspect-ratio:1;border-radius:50%;overflow:hidden;background:linear-gradient(145deg,#8c6bba,#493566);border:2px solid #756386;display:flex;align-items:flex-end;justify-content:center}
+.seat.current .seat-portrait {border-color:#f6cf7c;box-shadow:0 0 0 3px #eab85e55,0 0 15px #eab85e66}
+.seat.folded .seat-portrait {filter:grayscale(.8);opacity:.7}
+.seat strong {font-size:13px;max-width:100%;overflow-wrap:anywhere}
+.seat small {font-size:11px;color:#c5bbd3}
+@media(max-width:760px) {
+  .studio-grid {grid-template-columns:1fr}
+  .studio-preview {max-width:420px;width:100%;justify-self:center}
+  .preview-scene .character-art {width:220px}
+  .poker-felt {width:100%;min-height:125px}
+  .poker-felt .playing-card,.poker-felt .card-slot {width:clamp(33px,9vw,59px);height:clamp(49px,13vw,83px)}
+}
 @media(max-width:1050px) {
   .sidebar {width:205px;flex-basis:205px;padding-left:13px;padding-right:13px}
   .brand {font-size:22px;gap:8px}
