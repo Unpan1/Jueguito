@@ -22,7 +22,10 @@ En **Mi personaje** puedes elegir piel, peinado, color de cabello, vestuario y a
 - En dominó selecciona una ficha y el extremo donde quieras colocarla. Se roba del montón si no hay jugadas disponibles.
 - En póker las ciegas son 5 y 10 fichas. Cada partida reparte una mano con subidas de 10 fichas. Las fichas son virtuales y carecen de valor monetario.
 - En póker pulsa **Pedir reparto** para ver al crupier repartir las cartas.
-- En billar toca la mesa o ajusta la dirección y la fuerza. Golpea las dos bolas restantes con tu bola para marcar. Gana quien llegue a cinco puntos.
+- En billar mantén el clic en cualquier parte de la mesa. El taco se carga hacia atrás hasta la potencia máxima y puedes seguir apuntando mientras sostienes el clic. Al soltar, golpea con la potencia acumulada. En Efecto pulsa la bola para darle corrida, retroceso o efecto lateral. El marcador de arriba muestra las carambolas de cada jugador. Golpea las dos bolas restantes con tu bola para marcar. Gana quien llegue a cinco puntos.
+- Cada juego guarda su propio nivel y su XP en este navegador, empezando en nivel 0. Hasta el nivel 10 cada nivel cuesta 100 XP. Desde el nivel 11 el costo sube de a 100 XP cada 10 niveles. Cada partida da 50 XP base, o más si el rival es de un nivel mucho más alto. El nivel y la barra de XP se ven en el catálogo y en la mesa.
+- Las monedas son globales y se ven arriba del cuadro de juego. Empiezan en 100, se guardan en este navegador y cambian al ganar o perder cualquier partida.
+- En billar se oye el golpe del taco, el choque entre bolas y el rebote en la banda. El volumen sigue la fuerza del impacto. La mesa de carambola no tiene troneras.
 
 ## Verificación y alcance
 

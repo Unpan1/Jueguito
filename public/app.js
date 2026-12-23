@@ -1,4 +1,5 @@
 import {choices,defaultAvatar,cleanAvatar,character} from './characters.js';
+import {unlockAudio,playSound,playCaromEvent} from './audio.js';
 
 const icons={
   home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
@@ -97,10 +98,145 @@ function art(kind) {
 const games={
   domino:{name:'Dominó',desc:'Conecta las fichas y sé el primero en quedarte sin ellas.',tag:'Estrategia',rules:'Une una ficha a cualquiera de los extremos de la mesa. Si no puedes jugar, roba del montón o pasa cuando esté vacío. Gana quien se queda sin fichas o suma menos puntos si la partida se bloquea.'},
   poker:{name:'Póker',desc:'Lee la mesa y forma la mejor mano de Texas Hold’em.',tag:'Cartas',rules:'Pide al crupier que reparta dos cartas privadas. Se revelan hasta cinco cartas comunes. Puedes pasar, igualar, subir 10 fichas o retirarte.'},
-  carom:{name:'Billar de carambola',desc:'Apunta, calcula la fuerza y golpea las dos bolas para marcar.',tag:'Precisión',rules:'Cada jugador usa su bola blanca o amarilla. Golpea ambas bolas restantes con tu bola para sumar un punto. Si marcas, repites turno. Gana quien llegue a cinco puntos.'}
+  carom:{name:'Billar de carambola',desc:'Mantén el clic en la mesa, apunta, elige el efecto y suelta para golpear las dos bolas.',tag:'Precisión',rules:'Cada jugador usa su bola blanca o amarilla. Mantén oprimido el clic en cualquier parte de la mesa: el taco se carga hacia atrás hasta la potencia máxima. Mientras sostienes el clic puedes seguir apuntando. Al soltar, el taco golpea con la potencia acumulada. En Efecto pulsa la bola para pegarle arriba, abajo o a los lados. El marcador de arriba muestra las carambolas de cada jugador. Golpea ambas bolas restantes con tu bola para sumar un punto. Si marcas, repites turno. Gana quien llegue a cinco puntos.'}
 };
 let state=null, token=localStorage.getItem('mesa-token'), page='inicio', modal=null, selectedGame='domino', selectedTile=null, busy=false, lastJSON='', avatarDraft=null;
-let aim=0, power=60, animationFrame=0, dealTimer=0;
+let caromHall=null, hallTurn=null, lastHallShot=null, clockTimer=0, timeoutSent=0;
+const HALL_NAMES=['Lucía','Mateo','Sofía','Diego','Valeria','Andrés','Camila','Bruno','Elena'];
+const HALL_AGES=[24,31,27,35,22,29,33];
+const TURN_OPTIONS=[10,20,30], TIMER_KEY='mesa-carom-timer', AGE_KEY='mesa-age';
+function readTurnSeconds() {
+  const n=Math.floor(Number(localStorage.getItem(TIMER_KEY)));
+  return TURN_OPTIONS.includes(n)?n:20;
+}
+let caromTurnSeconds=readTurnSeconds();
+function setCaromTurnSeconds(value) {
+  const n=Math.floor(Number(value));
+  if(!TURN_OPTIONS.includes(n)) return caromTurnSeconds;
+  caromTurnSeconds=n; localStorage.setItem(TIMER_KEY,String(n));
+  if(hallTurn) hallTurn.endsAt=Date.now()+n*1000;
+  return caromTurnSeconds;
+}
+function userAge() {
+  const n=Math.floor(Number(localStorage.getItem(AGE_KEY)));
+  return Number.isFinite(n)&&n>=8&&n<=99?n:28;
+}
+function playerAge(p) {
+  const n=Math.floor(Number(p?.age));
+  if(Number.isFinite(n)&&n>=8) return n;
+  return p?.bot?26:userAge();
+}
+function randomCaromShot(rng=Math.random) {
+  const unit=()=>Math.max(0,Math.min(1,Number(rng())||0));
+  return {type:'shoot',angle:unit()*Math.PI*2,power:Math.max(.1,Math.min(1,.28+unit()*.72)),
+    spinX:(unit()*2-1)*.35,spinY:(unit()*2-1)*.35};
+}
+function expireCaromTurn(g,rng=Math.random) {
+  if(!g||g.status&&g.status!=='playing') return null;
+  const player=g.turn||0, shot=randomCaromShot(rng);
+  g.lastShot=shot; g.shot=(g.shot||0)+1; g.timedOut=true;
+  g.turn=1-player;
+  return shot;
+}
+function formatTurnClock(ms) {
+  const total=Math.max(0,Math.ceil(ms/1000));
+  return `${String(Math.floor(total/60)).padStart(2,'0')}:${String(total%60).padStart(2,'0')}`;
+}
+const LEVEL_KEY='mesa-levels';
+const blankLevels=()=>({domino:{level:0,xp:0},poker:{level:0,xp:0},carom:{level:0,xp:0}});
+function readLevels() {
+  const base=blankLevels();
+  try {
+    const saved=JSON.parse(localStorage.getItem(LEVEL_KEY)||'null');
+    if(saved&&typeof saved==='object') for(const kind of Object.keys(base)) {
+      const row=saved[kind]||{};
+      const level=Math.floor(Number(row.level));
+      base[kind]={level:Number.isFinite(level)?Math.max(0,level):0,xp:Math.max(0,Math.floor(Number(row.xp)||0))};
+    }
+  } catch {}
+  return base;
+}
+let levels=readLevels();
+normalizeLevels();
+let awardedGame='';
+let seenScores=[0,0];
+let scoreRevealFrame=0;
+const COIN_KEY='mesa-coins', AWARD_KEY='mesa-coin-award', START_COINS=100;
+function readCoins() {
+  const raw=localStorage.getItem(COIN_KEY);
+  const saved=Number(raw);
+  if(raw!=null&&raw!==''&&Number.isFinite(saved)&&saved>=0) return Math.floor(saved);
+  localStorage.setItem(COIN_KEY,String(START_COINS));
+  return START_COINS;
+}
+let coins=readCoins();
+function saveCoins() {localStorage.setItem(COIN_KEY,String(coins));}
+function coinBar() {
+  return `<div class="coin-bar" aria-label="Monedas globales"><span class="coin-bar-icon">${icon('coin',18)}</span><strong>${coins.toLocaleString('es')}</strong><small>monedas</small></div>`;
+}
+function playerFace() {
+  const avatar=state?.user?.avatar;
+  if(!avatar||typeof avatar!=='object') return '<span class="level-panel-placeholder" aria-hidden="true"></span>';
+  return `<span class="level-panel-avatar">${character(avatar)}</span>`;
+}
+function caromLevelPanel() {
+  const level=levelOf('carom'), need=xpNeeded(level), missing=Math.max(0,need-xpOf('carom'));
+  return `<aside class="carom-level-panel" aria-label="Progreso de carambola">${playerFace()}<div><strong>eres nivel ${level}</strong><small>Faltan ${missing} XP para el nivel ${level+1}</small></div></aside>`;
+}
+function xpNeeded(level) {return 100*Math.max(1,Math.ceil((Math.max(0,level)+1)/10));}
+function xpAccumulated(level) {let total=0; for(let i=0;i<level;i++) total+=xpNeeded(i); return total;}
+function levelOf(kind) {return levels[kind]?.level||0;}
+function xpOf(kind) {return levels[kind]?.xp||0;}
+function saveLevels() {localStorage.setItem(LEVEL_KEY,JSON.stringify(levels));}
+function levelMap() {return Object.fromEntries(Object.keys(games).map(kind=>[kind,levelOf(kind)]));}
+function normalizeLevels() {
+  for(const kind of Object.keys(levels)) {
+    const row=levels[kind];
+    while(row.xp>=xpNeeded(row.level)) {row.xp-=xpNeeded(row.level); row.level++;}
+  }
+  saveLevels();
+}
+function syncLevels() {
+  if(!token||typeof fetch!=='function') return;
+  request('levels',{levels:levelMap()}).catch(()=>{});
+}
+function addGameXp(kind,amount) {
+  const row=levels[kind]||{level:0,xp:0};
+  row.xp+=amount;
+  while(row.xp>=xpNeeded(row.level)) {row.xp-=xpNeeded(row.level); row.level++;}
+  levels[kind]=row; saveLevels();
+}
+function opponentLevel(r) {
+  const others=(r?.players||[]).filter((_,i)=>i!==r.me);
+  if(!others.length) return 0;
+  return Math.max(...others.map(p=>Math.max(0,Math.floor(Number(p.level)||0))));
+}
+function matchXp(myLevel,rivalLevel) {
+  const gap=rivalLevel-myLevel;
+  if(gap<=2) return 50;
+  return 50+Math.min(40,Math.round(gap*0.4));
+}
+function levelBadge(kind) {
+  const level=levelOf(kind), xp=xpOf(kind), need=xpNeeded(level), pct=Math.max(0,Math.min(100,Math.round(xp/need*100)));
+  return `<span class="game-progress" aria-label="Nivel ${level}, ${xp} de ${need} XP"><span class="game-level">Nivel ${level}</span><span class="xp-meter"><i style="width:${pct}%"></i></span><small>${xp}/${need} XP</small></span>`;
+}
+function awardFinishedGame() {
+  const r=state?.room, g=r?.game;
+  if(!g||g.status!=='finished'||!levels[r.kind]) return;
+  const key=`${r.code}:${r.kind}:${(g.winners||[]).join(',')}:${g.scores?g.scores.join('-'):g.board?.length||0}`;
+  if(awardedGame===key||localStorage.getItem(AWARD_KEY)===key) return;
+  awardedGame=key;
+  localStorage.setItem(AWARD_KEY,key);
+  const win=!!g.winners?.includes(r.me);
+  addGameXp(r.kind,matchXp(levelOf(r.kind),opponentLevel(r)));
+  coins=Math.max(0,coins+(win?30:8));
+  saveCoins();
+  syncLevels();
+}
+const CUE_RADIUS=13, CUE_GAP=1.5, CUE_LENGTH=318, MAX_PULL=150, MIN_POWER=.1, CHARGE_MS=1300, CUE_HIT=28;
+const TABLE_W=1000, TABLE_H=500;
+const TABLE_VIEW={x:-52,y:-52,w:1104,h:604};
+let aim=0, pull=0, charging=false, chargeStart=0, chargeFrame=0, spinX=0, spinY=0, spinning=false, animationFrame=0, dealTimer=0;
 const app=document.querySelector('#app'), modalRoot=document.querySelector('#modal-root');
 const navItems=[['inicio','home','Inicio'],['juegos','grid','Juegos'],['salas','users','Salas'],['personaje','character','Mi personaje'],['perfil','user','Mi perfil']];
 function logo() {
@@ -119,7 +255,7 @@ function sidebar() {
   </aside>`;
 }
 function topbar() {
-  const label=page==='mesa'?'Mesa de juego':navItems.find(n=>n[0]===page)?.[2]||'Inicio';
+  const label=page==='mesa'?'Mesa de juego':page==='sala-carom'?'Sala de carambola':navItems.find(n=>n[0]===page)?.[2]||'Inicio';
   return `<header class="topbar"><div class="crumb"><span>Club</span>${icon('chevron',14)}<strong>${label}</strong></div>
     <button class="user-button" data-nav="personaje"><span class="avatar portrait-mini">${character(state.user.avatar)}</span><span class="user-name">${esc(state.user.name)}<small>Mi personaje</small></span>${icon('chevron',15)}</button></header>`;
 }
@@ -136,7 +272,7 @@ function hero() {
 function gameCard(kind) {
   const g=games[kind];
   return `<article class="game-card"><button class="game-image" data-game="${kind}" aria-label="Ver ${g.name}">${art(kind)}<span class="image-tag">${icon('users',14)} Multijugador</span></button>
-    <div class="game-info"><div><div class="game-title"><h3>${g.name}</h3><span class="category">${g.tag}</span></div><p>${g.desc}</p></div>
+    <div class="game-info"><div><div class="game-title"><h3>${g.name}</h3><span class="category">${g.tag}</span>${levelBadge(kind)}</div><p>${g.desc}</p></div>
       <button class="round-play" data-game="${kind}" aria-label="Jugar a ${g.name}">${icon('arrow',20)}</button></div></article>`;
 }
 function catalog(home=false) {
@@ -144,6 +280,167 @@ function catalog(home=false) {
     ${home?`<button class="text-link" data-nav="juegos">Ver catálogo ${icon('arrow',17)}</button>`:''}</div>
     <div class="game-grid">${Object.keys(games).map(gameCard).join('')}</div>
   </section>${home?lobby(true):''}`;
+}
+function hallFace(avatar) {
+  if(!avatar||typeof avatar!=='object') return '<span class="hall-placeholder" aria-hidden="true"></span>';
+  return character(avatar);
+}
+function avatar3d(avatar,side='left') {
+  const ready=avatar&&typeof avatar==='object';
+  const v=ready?cleanAvatar(avatar):null;
+  return `<div class="avatar-3d ${ready?'':'is-placeholder'}" data-avatar-3d data-model="${ready?'placeholder':'missing'}" ${v?`data-skin="${esc(v.skin)}" data-outfit="${esc(v.outfit)}"`:''}>
+    <div class="avatar-3d-stage">
+      <i class="a3d-shadow"></i>
+      <i class="a3d-leg left"></i><i class="a3d-leg right"></i>
+      <i class="a3d-body"></i>
+      <span class="a3d-head">${ready?character(v):'<span class="hall-placeholder" aria-hidden="true"></span>'}</span>
+    </div>
+    <i class="player-cue ${side}" aria-hidden="true"></i>
+  </div>`;
+}
+function makeHallBot(i) {
+  return {
+    id:'bot-carom-'+i,
+    name:HALL_NAMES[i%HALL_NAMES.length],
+    avatar:{
+      skin:choices.skin[i%choices.skin.length],
+      hair:choices.hair[(i+1)%choices.hair.length],
+      hairColor:choices.hairColor[(i+2)%choices.hairColor.length],
+      outfit:choices.outfit[(i+3)%choices.outfit.length],
+      accessory:choices.accessory[i%choices.accessory.length]
+    },
+    level:(i*3+1)%12,
+    age:HALL_AGES[i%HALL_AGES.length],
+    score:0,
+    bot:true,
+    kind:'bot'
+  };
+}
+function createCaromHall() {
+  return {kind:'carom',capacity:8,source:'bots',occupants:Array.from({length:7},(_,i)=>makeHallBot(i))};
+}
+function hallOccupants() {
+  if(!caromHall) caromHall=createCaromHall();
+  const you={id:token||'you',name:state.user.name,avatar:state.user.avatar,level:levelOf('carom'),age:userAge(),score:0,bot:false,you:true,kind:'player'};
+  return [you,...caromHall.occupants.map(p=>({...p,you:false,kind:p.bot?'bot':'player',score:p.score||0,age:playerAge(p)}))];
+}
+function armHallTurn() {
+  const people=hallOccupants();
+  if(!hallTurn) hallTurn={index:0,endsAt:Date.now()+caromTurnSeconds*1000};
+  hallTurn.index=((hallTurn.index%people.length)+people.length)%people.length;
+  return hallTurn;
+}
+function expireHallTurn(now=Date.now()) {
+  const people=hallOccupants(), turn=armHallTurn();
+  if(now<turn.endsAt) return null;
+  lastHallShot=randomCaromShot();
+  turn.index=(turn.index+1)%people.length;
+  turn.endsAt=now+caromTurnSeconds*1000;
+  return lastHallShot;
+}
+function caromScoreboard(players,opts={}) {
+  const left=players[0]||{}, right=players[1]||players[0]||{};
+  const timer=opts.timer??formatTurnClock((opts.endsAt||0)-Date.now());
+  return `<div class="carom-scoreboard" aria-label="Marcador por uno">
+    <div class="scoreboard-player left ${opts.turn===0?'current':''}">
+      <span class="scoreboard-face">${hallFace(left.avatar)}</span>
+      <div><strong>${esc(left.name||'')}</strong><small>${playerAge(left)} años</small></div>
+      <b class="scoreboard-points" data-score-player="0">${left.score??0}</b>
+    </div>
+    <div class="scoreboard-center">
+      <span class="scoreboard-kicker">Por uno</span>
+      <strong class="turn-timer" data-turn-timer>${timer}</strong>
+      <small>${opts.seconds||caromTurnSeconds} s por turno</small>
+    </div>
+    <div class="scoreboard-player right ${opts.turn===1?'current':''}">
+      <b class="scoreboard-points" data-score-player="1">${right.score??0}</b>
+      <div><strong>${esc(right.name||'')}</strong><small>${playerAge(right)} años</small></div>
+      <span class="scoreboard-face">${hallFace(right.avatar)}</span>
+    </div>
+    ${players.length>2?`<div class="scoreboard-roster">${players.map((p,i)=>`<span class="scoreboard-chip ${opts.turn===i?'current':''}"><em>${esc(p.name)}</em><b class="scoreboard-points">${p.score??0}</b></span>`).join('')}</div>`:''}
+  </div>`;
+}
+function hallUserCard(p) {
+  return `<article class="lobby-user ${p.you?'you':''}" data-hall-player="${esc(p.id)}" data-source="${p.kind}">
+    <span class="lobby-user-face">${hallFace(p.avatar)}</span>
+    <div><strong>${esc(p.name)}${p.you?' · tú':''}</strong><small>${playerAge(p)} años · Nivel ${p.level}</small></div>
+    <b>${p.score??0}</b>
+  </article>`;
+}
+function caromMatchRow(r) {
+  const status=r.status==='playing'?'Jugando':r.status==='finished'?'Terminada':'Esperando';
+  const action=r.status==='waiting'&&r.players.length<r.capacity
+    ?`<button class="btn small primary" data-carom-join="${r.code}" data-locked="${r.locked?'1':'0'}">Unirse</button>`
+    :`<span class="muted">${status}</span>`;
+  return `<article class="active-match">
+    <div><strong>${esc(r.players.join(' vs ')||'Mesa libre')}</strong>
+      <small>${status} · ${r.players.length}/${r.capacity} · ${r.caromTarget||5} carambolas · ${r.turnSeconds||20}s${r.locked?' · con clave':''}</small></div>
+    ${action}
+  </article>`;
+}
+function caromHallPage() {
+  const people=hallOccupants();
+  const matches=state?.caromRooms||[];
+  return `<section class="carom-hall carom-lobby" aria-label="Sala general de carambola">
+    <div class="lobby-head">
+      <div><div class="kicker">SALA GENERAL</div><h1>Sala de carambola</h1><p class="muted">${people.length} usuarios · ${matches.length} partidas activas</p></div>
+      <button class="btn" data-nav="juegos">${icon('back',17)} Volver a juegos</button>
+    </div>
+    <div class="lobby-grid">
+      <aside class="lobby-users" aria-label="Usuarios en la sala">
+        <div class="lobby-panel-head">Usuarios · ${people.length}</div>
+        <div class="lobby-user-list">${people.map(hallUserCard).join('')}</div>
+      </aside>
+      <div class="lobby-actions">
+        <div class="lobby-brand">${art('carom')}<strong>Carambola</strong></div>
+        <button class="btn lobby-play" data-carom-play>Jugar</button>
+        <button class="btn" data-carom-create>Crear partida</button>
+        <button class="btn" data-carom-solo>Jugar solo</button>
+        <button class="btn" data-carom-help>Instrucciones</button>
+      </div>
+      <aside class="lobby-matches" aria-label="Partidas activas">
+        <div class="lobby-panel-head">Partidas activas · ${matches.length}</div>
+        ${matches.length?matches.map(caromMatchRow).join(''):'<p class="muted empty-matches">No hay partidas activas. Crea una o pulsa Jugar.</p>'}
+      </aside>
+    </div>
+  </section>`;
+}
+function findRandomCaromMatch() {
+  const open=(state?.caromRooms||[]).filter(r=>r.status==='waiting'&&!r.locked&&r.players.length<r.capacity);
+  if(open.length) {
+    const pick=open[Math.floor(Math.random()*open.length)];
+    return mutate('join',{code:pick.code,age:userAge()},true);
+  }
+  return mutate('create',{kind:'carom',capacity:2,private:false,turnSeconds:caromTurnSeconds,caromTarget:5,age:userAge()},true);
+}
+function playSoloCarom() {
+  const bots=caromHall?.occupants||[];
+  const rival=bots[Math.floor(Math.random()*Math.max(1,bots.length))]||makeHallBot(0);
+  selectedGame='carom';
+  return mutate('create',{kind:'carom',practice:true,capacity:2,turnSeconds:caromTurnSeconds,caromTarget:5,age:userAge(),rival:{name:rival.name,avatar:rival.avatar,level:rival.level,age:playerAge(rival)}},true);
+}
+function enterCaromHall() {
+  if(state?.room) {toast('Sal de tu sala actual primero.'); return;}
+  if(!caromHall) caromHall=createCaromHall();
+  armHallTurn();
+  page='sala-carom'; selectedTile=null; closeModal(); render(); window.scrollTo(0,0);
+}
+function tickCaromClock() {
+  if(page==='sala-carom') {
+    const shot=expireHallTurn();
+    const timer=document.querySelector('[data-turn-timer]');
+    if(timer&&hallTurn) timer.textContent=formatTurnClock(hallTurn.endsAt-Date.now());
+    if(shot) render();
+    return;
+  }
+  const ends=state?.room?.turnEndsAt, g=state?.room?.game;
+  if(page!=='mesa'||state?.room?.kind!=='carom'||!g||g.status!=='playing') return;
+  const timer=document.querySelector('[data-turn-timer]');
+  if(g.replay&&Date.now()<g.replay.endsAt) {if(timer) timer.textContent='--:--'; return;}
+  if(!ends) return;
+  const left=ends-Date.now();
+  if(timer) timer.textContent=formatTurnClock(left);
+  if(left<=0&&timeoutSent!==ends) {timeoutSent=ends; mutate('action',{type:'timeout'});}
 }
 function lobby(compact=false) {
   const rooms=state.rooms;
@@ -223,40 +520,183 @@ function pokerStage(r,g,finished) {
     ${g.dealing?[0,1].map((_,i)=>`<span class="flying-chip" style="--delay:${2100+i*220-elapsed}ms;--chip-x:${i?54:46}%">✦</span>`).join(''):''}
   </div>`;
 }
+function cueLayout(ball,angle,pullAmt=0) {
+  const c=Math.cos(angle), s=Math.sin(angle), tipDist=CUE_RADIUS+CUE_GAP+pullAmt;
+  const ox=-s*spinX*7.2, oy=c*spinX*7.2;
+  return {c,s,tipX:ball.x-c*tipDist+ox,tipY:ball.y-s*tipDist+oy,buttX:ball.x-c*(tipDist+CUE_LENGTH)+ox,buttY:ball.y-s*(tipDist+CUE_LENGTH)+oy,
+    wrapX:ball.x-c*(tipDist+CUE_LENGTH*.62)+ox,wrapY:ball.y-s*(tipDist+CUE_LENGTH*.62)+oy,
+    tipEndX:ball.x-c*(tipDist+16)+ox,tipEndY:ball.y-s*(tipDist+16)+oy};
+}
+function aimGuide(cue,angle,balls,me) {
+  const c=Math.cos(angle), s=Math.sin(angle);
+  let reach=Infinity;
+  if(c>1e-8) reach=Math.min(reach,(TABLE_W-cue.x)/c);
+  if(c<-1e-8) reach=Math.min(reach,(0-cue.x)/c);
+  if(s>1e-8) reach=Math.min(reach,(TABLE_H-cue.y)/s);
+  if(s<-1e-8) reach=Math.min(reach,(0-cue.y)/s);
+  balls.forEach((ball,i)=>{
+    if(i===me) return;
+    const ox=cue.x-ball.x, oy=cue.y-ball.y, b=ox*c+oy*s, disc=b*b-(ox*ox+oy*oy-CUE_RADIUS*CUE_RADIUS);
+    if(disc<0) return;
+    const t=-b-Math.sqrt(disc);
+    if(t>CUE_RADIUS&&t<reach) reach=t;
+  });
+  const start=CUE_RADIUS, end=Math.max(start+8,reach);
+  const x1=cue.x+c*start, y1=cue.y+s*start, x2=cue.x+c*end, y2=cue.y+s*end;
+  const bend=spinX*26, mx=(x1+x2)/2+s*bend, my=(y1+y2)/2-c*bend;
+  let d=Math.abs(spinX)<.04?`M${x1} ${y1} L${x2} ${y2}`:`M${x1} ${y1} Q${mx} ${my} ${x2} ${y2}`;
+  if(spinY<-.04) {
+    const back=16+Math.abs(spinY)*34;
+    d+=` L${x2-c*back} ${y2-s*back}`;
+  } else if(spinY>.04) {
+    const fwd=10+spinY*22;
+    d+=` L${x2+c*fwd} ${y2+s*fwd}`;
+  }
+  return {d,x2,y2};
+}
+function cueMarkup(stick,angle) {
+  const deg=angle*180/Math.PI;
+  return `<g id="cue-stick" class="cue-stick" transform="translate(${stick.tipX} ${stick.tipY}) rotate(${deg})">
+    <ellipse cx="-6" cy="3.2" rx="150" ry="3.4" fill="#06281c" opacity=".22"/>
+    <polygon points="-14,-2.15 -168,-4.05 -168,4.05 -14,2.15" fill="url(#cue-maple)"/>
+    <polygon points="-14,-2.15 -168,-4.05 -168,-2.7 -14,-1.15" fill="#fff6de" opacity=".28"/>
+    <rect x="-176" y="-4.3" width="8" height="8.6" rx="1" fill="#efe2c4" stroke="#b89a68" stroke-width=".4"/>
+    <polygon points="-176,-4.2 -268,-5.3 -268,5.3 -176,4.2" fill="url(#cue-wrap)"/>
+    <polygon points="-268,-5.4 -312,-6.1 -312,6.1 -268,5.4" fill="url(#cue-butt)"/>
+    <rect x="-318" y="-5.6" width="7" height="11.2" rx="1.4" fill="#1b1410"/>
+    <rect x="-12.5" y="-2.05" width="9.2" height="4.1" rx=".6" fill="#f7f1e2"/>
+    <ellipse cx="-1.4" cy="0" rx="2.3" ry="2.5" fill="#3d6ea5"/>
+  </g>`;
+}
+function tableDiamonds() {
+  const marks=[];
+  for(let i=1;i<8;i++) {marks.push([i*125,-28],[i*125,528]);}
+  for(let i=1;i<4;i++) {marks.push([-28,i*125],[1028,i*125]);}
+  return marks.map(([x,y])=>`<rect x="${x-3.2}" y="${y-3.2}" width="6.4" height="6.4" rx=".6" transform="rotate(45 ${x} ${y})" fill="#f3e2b8" stroke="#c9a56a" stroke-width=".6"/>`).join('');
+}
+function discLeft(score,i,target=5) {
+  const span=Math.max(1,target-1);
+  return i<score?68+i*(24/span):5+(i-score)*(40/Math.max(1,target));
+}
+function scoreDiscs(score,color,player,target=5) {
+  return Array.from({length:target},(_,i)=>{
+    const scored=i<score;
+    return `<i class="score-disc ${color} ${scored?'scored':''}" data-player="${player}" data-disc="${i}" style="left:${discLeft(score,i,target)}%"></i>`;
+  }).join('');
+}
+function slideCaromScore(scores) {
+  scores.forEach((score,player)=>{
+    document.querySelectorAll(`.score-disc[data-player="${player}"]`).forEach(el=>{
+      const i=Number(el.dataset.disc), scored=i<score;
+      el.style.left=`${discLeft(score,i,state?.room?.caromTarget||state?.room?.game?.target||5)}%`;
+      el.classList.toggle('scored',scored);
+      el.classList.toggle('just-scored',scored&&i===score-1&&score>seenScores[player]);
+    });
+    const count=document.querySelectorAll('.disc-rail b')[player];
+    if(count) count.textContent=score;
+    const board=document.querySelector(`.scoreboard-points[data-score-player="${player}"]`);
+    if(board) board.textContent=score;
+    const rail=document.querySelectorAll('.disc-rail')[player];
+    if(rail) rail.title=`${score} de ${state?.room?.caromTarget||state?.room?.game?.target||5}`;
+  });
+  document.querySelector('.carom-board')?.classList.add('score-flash');
+  seenScores=[...scores];
+}
+function visibleCaromScores(g) {
+  const replay=g.replay;
+    if(replay&&replay.scoreFrame!=null&&replay.scoresBefore) {
+    const pos=Math.max(0,(Date.now()-replay.startedAt)*.06);
+    if(pos<replay.scoreFrame) return replay.scoresBefore;
+  }
+  return g.scoreTarget||g.scores;
+}
+function spinPad() {
+  return `<div class="spin-pad">
+    <svg id="spin-ball" class="spin-ball" viewBox="-20 -20 40 40" role="slider" aria-label="Punto de efecto en la bola" aria-valuemin="-1" aria-valuemax="1">
+      <defs><radialGradient id="spin-ivory" cx=".32" cy=".28"><stop stop-color="#fff"/><stop offset=".62" stop-color="#fff6df"/><stop offset="1" stop-color="#cfc6b0"/></radialGradient></defs>
+      <circle r="18.5" fill="#0f4a36"/><circle r="17" fill="url(#spin-ivory)"/>
+      <path d="M-12 0 H12 M0 -12 V12" stroke="#c5b79a" stroke-width=".8"/>
+      <circle id="spin-dot" cx="${spinX*11}" cy="${-spinY*11}" r="3.1" fill="#c4453c" stroke="#fff6ea" stroke-width="1"/>
+    </svg>
+  </div>`;
+}
 function caromStage(r,g,finished) {
-  const cue=g.balls[r.me], angle=aim*Math.PI/180;
-  const canAim=!finished&&!g.replay&&g.turn===r.me;
+  const cue=g.balls[r.me], canAim=!finished&&!g.replay&&g.turn===r.me, stick=cueLayout(cue,aim,charging?pull:0);
+  const guide=canAim?aimGuide(cue,aim,g.balls,r.me):null;
   const colors=['white','yellow','red'];
-  return `<div class="carom-stage">
-    <div class="carom-score">${r.players.map((p,i)=>`<div class="${g.turn===i?'current':''}"><span class="ball-key ${colors[i]}"></span><strong>${esc(p.name)}</strong><b>${g.scores[i]} / 5</b></div>`).join('')}</div>
-    <div class="carom-rail"><svg class="carom-svg ${canAim?'aimable':''}" viewBox="0 0 1000 500" role="img" aria-label="Mesa de billar de carambola">
+  const scores=visibleCaromScores(g);
+  const shown=scores.map((n,i)=>n>seenScores[i]?seenScores[i]:n);
+  const target=g.target||r.caromTarget||5;
+  const stage=`<div class="carom-stage">
+    <div class="carom-top">
+    <div class="carom-board" aria-label="Marcador de carambolas">
+      <div class="carom-board-head"><span>Marcador</span><small>Carambolas</small></div>
+      ${r.players.map((p,i)=>`<div class="carom-board-row ${g.turn===i?'current':''}">
+        <span class="ball-key ${colors[i]}"></span>
+        <strong>${esc(p.name)}</strong>
+        <div class="disc-rail" title="${shown[i]} de ${target}">${scoreDiscs(shown[i],colors[i],i,target)}<b>${shown[i]}</b></div>
+      </div>`).join('')}
+    </div>
+    ${finished?'':`<aside class="carom-side">${spinPad()}</aside>`}
+    </div>
+    <div class="carom-play">
+    <div class="carom-rail"><svg class="carom-svg ${canAim?'aimable':''} ${charging?'charging':''}" viewBox="${TABLE_VIEW.x} ${TABLE_VIEW.y} ${TABLE_VIEW.w} ${TABLE_VIEW.h}" role="img" aria-label="Mesa de billar de carambola">
       <defs>
         <radialGradient id="ball-white" cx=".3" cy=".25"><stop stop-color="#fff"/><stop offset=".6" stop-color="#fff9df"/><stop offset="1" stop-color="#bdb8a8"/></radialGradient>
         <radialGradient id="ball-yellow" cx=".3" cy=".25"><stop stop-color="#fff4a1"/><stop offset=".6" stop-color="#f5c338"/><stop offset="1" stop-color="#bc7e13"/></radialGradient>
         <radialGradient id="ball-red" cx=".3" cy=".25"><stop stop-color="#ffafa0"/><stop offset=".6" stop-color="#e44c46"/><stop offset="1" stop-color="#a82229"/></radialGradient>
+        <radialGradient id="spin-ivory" cx=".32" cy=".28"><stop stop-color="#fff"/><stop offset=".62" stop-color="#fff6df"/><stop offset="1" stop-color="#cfc6b0"/></radialGradient>
+        <linearGradient id="felt-cloth" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1d7a58"/><stop offset=".45" stop-color="#146445"/><stop offset="1" stop-color="#0e4a34"/></linearGradient>
+        <linearGradient id="rail-wood" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#c49255"/><stop offset=".5" stop-color="#8a5428"/><stop offset="1" stop-color="#5c3418"/></linearGradient>
+        <linearGradient id="cushion-rubber" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#1f8a62"/><stop offset="1" stop-color="#0d4d38"/></linearGradient>
+        <pattern id="cloth-weave" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M0 8 L8 0" stroke="#ffffff12" stroke-width=".6"/></pattern>
+        <filter id="ball-shade" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="1.4" dy="2.4" stdDeviation="1.6" flood-color="#06281c" flood-opacity=".55"/></filter>
+        <linearGradient id="cue-maple" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f0d7a4"/><stop offset=".45" stop-color="#d7a45c"/><stop offset="1" stop-color="#b07838"/></linearGradient>
+        <linearGradient id="cue-wrap" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#3a2418"/><stop offset=".5" stop-color="#1d120c"/><stop offset="1" stop-color="#3a2418"/></linearGradient>
+        <linearGradient id="cue-butt" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#6a3b22"/><stop offset=".5" stop-color="#3d2114"/><stop offset="1" stop-color="#24140c"/></linearGradient>
       </defs>
-      <rect width="1000" height="500" fill="#196ba4"/>
-      <rect x="2" y="2" width="996" height="496" fill="none" stroke="#3385b7" stroke-width="4"/>
-      ${canAim?`<g class="aim-guide"><line id="aim-line" x1="${cue.x}" y1="${cue.y}" x2="${cue.x+Math.cos(angle)*180}" y2="${cue.y+Math.sin(angle)*180}" stroke="#fff" stroke-width="2" stroke-dasharray="7 7" opacity=".8"/>
-        <line id="cue-stick" x1="${cue.x-Math.cos(angle)*25}" y1="${cue.y-Math.sin(angle)*25}" x2="${cue.x-Math.cos(angle)*180}" y2="${cue.y-Math.sin(angle)*180}" stroke="#e6b77a" stroke-width="7" stroke-linecap="round"/></g>`:''}
-      ${g.balls.map((b,i)=>`<g class="table-ball" data-ball="${i}" transform="translate(${b.x} ${b.y})"><ellipse cx="3" cy="6" rx="14" ry="11" fill="#123b55" opacity=".5"/><circle r="13" fill="url(#ball-${colors[i]})"/></g>`).join('')}
+      <rect x="${TABLE_VIEW.x}" y="${TABLE_VIEW.y}" width="${TABLE_VIEW.w}" height="${TABLE_VIEW.h}" rx="18" fill="url(#rail-wood)"/>
+      <rect x="-30" y="-30" width="1060" height="560" rx="10" fill="url(#cushion-rubber)"/>
+      <rect x="-18" y="-18" width="1036" height="536" rx="4" fill="#0b3d2c"/>
+      <rect width="1000" height="500" fill="url(#felt-cloth)"/>
+      <rect width="1000" height="500" fill="url(#cloth-weave)"/>
+      <rect x="8" y="8" width="984" height="484" fill="none" stroke="#ffffff14" stroke-width="2"/>
+      ${tableDiamonds()}
+      ${g.balls.map((b,i)=>`<g class="table-ball" data-ball="${i}" transform="translate(${b.x} ${b.y})" filter="url(#ball-shade)"><ellipse cx="2.5" cy="5.5" rx="13.5" ry="10" fill="#06281c" opacity=".38"/><circle r="13" fill="url(#ball-${colors[i]})"/><ellipse cx="-3.4" cy="-4.2" rx="4.2" ry="2.6" fill="#fff" opacity=".38"/></g>`).join('')}
+      ${canAim?`<g class="aim-guide"><path id="aim-line" d="${guide.d}" fill="none" stroke="#f4ffe8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>
+        <circle id="aim-end" cx="${guide.x2}" cy="${guide.y2}" r="2.4" fill="#f4ffe8" opacity=".9"/>
+        <circle id="hit-mark" cx="${cue.x-Math.sin(aim)*spinX*7.2}" cy="${cue.y+Math.cos(aim)*spinX*7.2}" r="2.3" fill="#d24b42" stroke="#fff" stroke-width=".7"/>
+        <line id="cue-hit" class="cue-hit" x1="${stick.tipX}" y1="${stick.tipY}" x2="${stick.buttX}" y2="${stick.buttY}" stroke="transparent" stroke-width="${CUE_HIT*2}" stroke-linecap="round"/>
+        ${cueMarkup(stick,aim)}</g>`:''}
     </svg></div>
-    <p class="carom-log">${esc(g.log)}</p>
-    ${canAim?`<div class="carom-controls"><label>Dirección <input id="aim-range" type="range" min="-180" max="180" value="${aim}"></label>
-      <label>Fuerza <input id="power-range" type="range" min="10" max="100" value="${power}"><span id="power-label">${power}%</span></label>
-      <button class="btn primary" data-shoot>Golpear bola</button></div><small class="muted">También puedes tocar la mesa para apuntar.</small>`:
-      `<p class="muted">${g.replay?'Bolas en movimiento.':finished?'Partida terminada.':'Esperando al otro jugador.'}</p>`}
+    </div>
   </div>`;
+  if(!scores.some((n,i)=>n>seenScores[i])) seenScores=[...scores];
+  return stage;
 }
+let heardReplay=0, heardEvent=0, localCueAt=0;
 function animateCarom() {
   cancelAnimationFrame(animationFrame);
+  cancelAnimationFrame(scoreRevealFrame);
   const replay=state?.room?.game?.replay;
   if(page!=='mesa'||!replay) return;
   const balls=[...document.querySelectorAll('.table-ball')];
+  let revealed=replay.scoreFrame==null;
+  if(heardReplay!==replay.id) {heardReplay=replay.id; heardEvent=0;}
+  const events=replay.events||[];
   function frame() {
-    const pos=Math.max(0,Math.min(replay.frames.length-1,(Date.now()-replay.startedAt)*.03));
+    const pos=Math.max(0,Math.min(replay.frames.length-1,(Date.now()-replay.startedAt)*.06));
     const a=replay.frames[Math.floor(pos)], b=replay.frames[Math.min(Math.floor(pos)+1,replay.frames.length-1)], t=pos%1;
     balls.forEach((el,i)=>el.setAttribute('transform',`translate(${a[i][0]+(b[i][0]-a[i][0])*t} ${a[i][1]+(b[i][1]-a[i][1])*t})`));
+    while(heardEvent<events.length&&events[heardEvent].frame<=pos) {
+      const event=events[heardEvent++];
+      if(event.type==='cue'&&Date.now()-localCueAt<500) continue;
+      playCaromEvent(event);
+    }
+    if(!revealed&&pos>=replay.scoreFrame) {
+      revealed=true;
+      slideCaromScore(state.room.game.scoreTarget||state.room.game.scores);
+    }
     if(pos<replay.frames.length-1) animationFrame=requestAnimationFrame(frame);
   }
   animationFrame=requestAnimationFrame(frame);
@@ -264,10 +704,27 @@ function animateCarom() {
 function updateAim() {
   const cue=state?.room?.game?.balls?.[state.room.me];
   if(!cue) return;
-  const a=aim*Math.PI/180, c=Math.cos(a), s=Math.sin(a);
+  const stick=cueLayout(cue,aim,charging?pull:0), guide=aimGuide(cue,aim,state.room.game.balls,state.room.me);
   const set=(id,values)=>{const el=document.getElementById(id); if(el) Object.entries(values).forEach(([k,v])=>el.setAttribute(k,v));};
-  set('aim-line',{x2:cue.x+c*180,y2:cue.y+s*180});
-  set('cue-stick',{x1:cue.x-c*25,y1:cue.y-s*25,x2:cue.x-c*180,y2:cue.y-s*180});
+  set('aim-line',{d:guide.d});
+  set('aim-end',{cx:guide.x2,cy:guide.y2});
+  set('cue-hit',{x1:stick.tipX,y1:stick.tipY,x2:stick.buttX,y2:stick.buttY});
+  document.getElementById('cue-stick')?.setAttribute('transform',`translate(${stick.tipX} ${stick.tipY}) rotate(${aim*180/Math.PI})`);
+  set('hit-mark',{cx:cue.x-Math.sin(aim)*spinX*7.2,cy:cue.y+Math.cos(aim)*spinX*7.2});
+  document.querySelector('.carom-svg')?.classList.toggle('charging',charging);
+}
+function updateSpin() {
+  const dot=document.querySelector('#spin-dot');
+  if(dot) {dot.setAttribute('cx',spinX*11); dot.setAttribute('cy',-spinY*11);}
+  updateAim();
+}
+function setSpinFromPointer(e) {
+  const pad=document.querySelector('#spin-ball');
+  if(!pad) return;
+  const rect=pad.getBoundingClientRect();
+  let x=((e.clientX-rect.left)/rect.width)*2-1, y=-(((e.clientY-rect.top)/rect.height)*2-1);
+  const mag=Math.hypot(x,y); if(mag>1) {x/=mag; y/=mag;}
+  spinX=x; spinY=y; updateSpin();
 }
 function dominoTile(a,b,cls='') {
   const half=n=>`<span class="pip-half">${spots[n].map(([x,y])=>`<i style="grid-area:${y+2}/${x+2}"></i>`).join('')}</span>`;
@@ -282,24 +739,36 @@ function tablePage() {
   const r=state.room;
   if(!r) return lobby();
   const g=r.game, name=games[r.kind].name;
-  const top=`<div class="table-heading"><div><div class="kicker">SALA ${r.code}</div><h1>${name}</h1></div><button class="btn" data-modal="leave">${icon('back',17)} Salir de sala</button></div>`;
+  const top=`<div class="table-heading"><div><div class="kicker">SALA ${r.code}</div><h1>${name}</h1>${levelBadge(r.kind)}</div><button class="btn" data-modal="leave">${icon('back',17)} Salir de sala</button></div>`;
+  const frame=body=>`<div class="play-shell">${coinBar()}<section class="game-frame">${top}${body}</section>${r.kind==='carom'?caromLevelPanel():''}</div>`;
   if(!g&&r.kind==='poker') {
     const preview={board:[],pot:0,chips:r.players.map(()=>200),folded:r.players.map(()=>false),turn:-1,dealing:false};
-    return `${top}<section class="game-table">${pokerStage(r,preview,false)}
+    return frame(`<section class="game-table">${pokerStage(r,preview,false)}
       <div class="waiting poker-wait"><h2>Espera el reparto</h2>
         <p>${r.players.length>=2?'Cuando estés listo, pide al crupier que reparta.':'Esperando a otro jugador.'}</p>
         ${r.practice?'':`<button class="room-code" data-copy="${r.code}" title="Copiar código">${r.code}</button>`}
         <button class="btn primary" data-action="start" ${r.players.length<2?'disabled':''}>Pedir reparto ${icon('play',17)}</button>
-      </div></section>`;
+      </div></section>`);
   }
-  if(!g) return `${top}<section class="waiting"><div class="room-icon">${icon('users',28)}</div><h2>${r.kind==='poker'&&r.players.length>=2?'Mesa preparada':'Esperando jugadores'}</h2>
+  if(!g) return frame(`<section class="waiting"><div class="room-icon">${icon('users',28)}</div><h2>${r.kind==='poker'&&r.players.length>=2?'Mesa preparada':'Esperando jugadores'}</h2>
     ${r.kind==='poker'&&r.practice?'':`<p>Comparte este código para invitar a tus amigos.</p><button class="room-code" data-copy="${r.code}" title="Copiar código">${r.code}</button>`}
     <div class="waiting-players">${r.players.map(p=>`<span>${esc(p.name)}</span>`).join('')}</div>
     ${r.host||r.kind==='poker'?`<button class="btn primary" data-action="start" ${r.players.length<2?'disabled':''}>${r.kind==='poker'?'Pedir reparto':'Iniciar partida'} ${icon('play',17)}</button>`:'<p>El anfitrión iniciará la partida.</p>'}
-    <small>${r.players.length} de ${r.capacity} jugadores</small></section>`;
+    <small>${r.players.length} de ${r.capacity} jugadores</small></section>`);
   const turn=g.turn===r.me, finished=g.status==='finished';
-  if(r.kind==='carom') return `${top}<section class="game-table">${caromStage(r,g,finished)}
-    <div class="table-actions">${finished&&!g.replay?`<span class="turn-badge">Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}</span><button class="btn primary" data-action="start" ${r.host?'':'disabled'}>Otra partida</button>`:''}</div></section>`;
+  if(r.kind==='carom') {
+    const scores=visibleCaromScores(g);
+    const boardPlayers=r.players.map((p,i)=>({...p,score:scores[i]||0,age:playerAge(p)}));
+    const rival=r.players[1-r.me]||r.players[0];
+    const timer=g.replay&&Date.now()<g.replay.endsAt?'--:--':formatTurnClock((r.turnEndsAt||Date.now()+(r.turnSeconds||caromTurnSeconds)*1000)-Date.now());
+    return frame(`${caromScoreboard(boardPlayers,{timer,endsAt:r.turnEndsAt,turn:g.turn,seconds:r.turnSeconds||caromTurnSeconds})}
+      <div class="match-arena">
+        <aside class="match-figure left">${avatar3d(r.players[r.me]?.avatar,'left')}<strong>${esc(r.players[r.me].name)}</strong><small>${playerAge(r.players[r.me])} años</small><em>Por uno · ${scores[r.me]||0}</em></aside>
+        <section class="game-table">${caromStage(r,g,finished)}
+        <div class="table-actions">${finished&&!g.replay?`<span class="turn-badge">Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}</span><button class="btn primary" data-action="start" ${r.host?'':'disabled'}>Otra partida</button>`:''}</div></section>
+        <aside class="match-figure right">${avatar3d(rival?.avatar,'right')}<strong>${esc(rival?.name||'')}</strong><small>${playerAge(rival)} años</small><em>Por uno · ${scores[1-r.me]||0}</em></aside>
+      </div>`);
+  }
   let board='', hand='', actions='';
   if(r.kind==='domino') {
     board=g.board.length?g.board.map(([a,b])=>dominoTile(a,b,'on-board')).join(''):'<span class="table-hint">La mesa está lista</span>';
@@ -322,7 +791,7 @@ function tablePage() {
       <button class="btn" data-action="fold">Retirarse</button>`;
   }
   const status=g.dealing?'Repartiendo':finished?`Ganador: ${g.winners.map(i=>esc(r.players[i].name)).join(', ')}`:turn?'Tu turno':`Turno de ${esc(r.players[g.turn].name)}`;
-  return `${top}<section class="game-table">
+  return frame(`<section class="game-table">
     ${r.kind==='poker'?pokerStage(r,g,finished):`
       <div class="table-players">${r.players.map((p,i)=>`<div class="player-pill ${!finished&&i===g.turn?'current':''}"><span class="mini-avatar portrait-mini">${character(p.avatar)}</span><div>${esc(p.name)}${i===r.me?' (tú)':''}<small>${g.counts[i]} fichas</small></div></div>`).join('')}</div>
       <div class="felt"><div class="felt-label">MESA DE DOMINÓ</div><div class="board">${board}</div></div>`}
@@ -331,21 +800,30 @@ function tablePage() {
       <div class="table-actions">${finished?`<button class="btn primary" data-action="start" ${r.host||r.kind==='poker'?'':'disabled'}>${r.kind==='poker'?'Pedir otro reparto':'Otra partida'}</button>`:actions}</div>
       ${finished&&r.kind==='poker'&&g.revealed?`<div class="reveals">${g.revealed.map((h,i)=>i!==r.me&&h?`<div><strong>${esc(r.players[i].name)}</strong><div class="hand">${h.map(playingCard).join('')}</div></div>`:'').join('')}</div>`:''}
       ${finished&&!r.host&&r.kind!=='poker'?'<p class="muted">El anfitrión puede iniciar otra partida.</p>':''}
-    </div></section>`;
+    </div></section>`);
 }
 function render() {
   if(!state) return;
-  let content=page==='inicio'?catalog(true):page==='juegos'?catalog():page==='salas'?
+  let content=page==='inicio'?catalog(true):page==='juegos'?catalog():page==='sala-carom'?caromHallPage():page==='salas'?
     (state.room?`<div class="current-room"><strong>Tu sala ${state.room.code}</strong><button class="btn primary" data-nav="mesa">Volver a la mesa</button></div>`:'')+lobby():
     page==='perfil'?profile():page==='personaje'?studio():tablePage();
-  app.innerHTML=`<div class="shell">${sidebar()}<main>${topbar()}<div class="content">${state.room&&page!=='mesa'?`<div class="resume-bar"><span>Tienes una sala activa</span><button class="text-link" data-nav="mesa">Volver a la mesa ${icon('arrow',16)}</button></div>`:''}${content}</div></main></div>`;
+  app.innerHTML=`<div class="shell">${sidebar()}<main>${topbar()}<div class="content ${page==='mesa'?'play-mode':''}">${state.room&&page!=='mesa'?`<div class="resume-bar"><span>Tienes una sala activa</span><button class="text-link" data-nav="mesa">Volver a la mesa ${icon('arrow',16)}</button></div>`:''}${content}</div></main></div>`;
   animateCarom();
+  const g=state.room?.game;
+  if(page==='mesa'&&state.room?.kind==='carom'&&g) {
+    const scores=visibleCaromScores(g);
+    if(scores.some((n,i)=>n>seenScores[i])) scoreRevealFrame=requestAnimationFrame(()=>slideCaromScore(scores));
+  }
+  tickCaromClock();
 }
+let pendingJoinCode='';
 function showModal(type,kind) {
   modal=type;
-  if(kind) selectedGame=kind;
+  if(type==='carom-join') pendingJoinCode=kind||'';
+  else if(kind) selectedGame=kind;
   let title='', body='';
   if(type==='game') {
+    if(selectedGame==='carom') return enterCaromHall();
     const g=games[selectedGame];
     title=g.name;
     body=`<div class="modal-art">${art(selectedGame)}</div><p>${g.desc}</p><p class="rules">${g.rules}</p>
@@ -353,10 +831,26 @@ function showModal(type,kind) {
       <button class="btn" data-modal="create" data-kind="${selectedGame}">${icon('users',17)} Crear sala</button></div>`;
   } else if(type==='create') {
     title='Crear sala';
-    body=`<form id="create-form" class="stack-form"><label for="kind">Juego</label><select id="kind" name="kind">${Object.entries(games).map(([k,g])=>`<option value="${k}" ${selectedGame===k?'selected':''}>${g.name}</option>`).join('')}</select>
+    body=`<form id="create-form" class="stack-form"><label for="kind">Juego</label><select id="kind" name="kind">${Object.entries(games).filter(([k])=>k!=='carom').map(([k,g])=>`<option value="${k}" ${selectedGame===k?'selected':''}>${g.name}</option>`).join('')}</select>
       <label for="capacity">Jugadores</label><select id="capacity" name="capacity"><option value="2">2 jugadores</option><option value="3" ${selectedGame==='carom'?'disabled':''}>3 jugadores</option><option value="4" ${selectedGame==='carom'?'disabled':''}>4 jugadores</option></select>
       <label class="check"><input name="private" type="checkbox" checked> Sala privada con código</label>
       <button class="btn primary">Crear sala</button></form>`;
+  } else if(type==='carom-create') {
+    title='Crear partida';
+    body=`<form id="carom-create-form" class="stack-form">
+      <label for="caromTarget">Cantidad de carambolas</label>
+      <select id="caromTarget" name="caromTarget"><option value="3">3 carambolas</option><option value="5" selected>5 carambolas</option><option value="7">7 carambolas</option><option value="10">10 carambolas</option><option value="15">15 carambolas</option></select>
+      <label for="turnSeconds">Tiempo de cada turno</label>
+      <select id="turnSeconds" name="turnSeconds">${TURN_OPTIONS.map(n=>`<option value="${n}" ${caromTurnSeconds===n?'selected':''}>${n} segundos</option>`).join('')}</select>
+      <label for="password">Clave (opcional)</label>
+      <input id="password" name="password" maxlength="12" placeholder="Sin clave">
+      <button class="btn primary">Crear partida</button></form>`;
+  } else if(type==='carom-join') {
+    title='Unirse a la partida';
+    body=`<form id="carom-join-form" class="stack-form"><input type="hidden" name="code" value="${esc(pendingJoinCode)}"><label for="join-password">Clave de la partida</label><input id="join-password" name="password" maxlength="12" required><button class="btn primary">Entrar</button></form>`;
+  } else if(type==='carom-help') {
+    title='Instrucciones';
+    body=`<div class="help-rule"><h3>${games.carom.name}</h3><p>${games.carom.rules}</p></div>`;
   } else if(type==='join') {
     title='Unirse a una sala';
     body=`<form id="join-form" class="stack-form"><label for="code">Código de sala</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="Código de 6 dígitos" required><button class="btn primary">Entrar</button></form>`;
@@ -393,6 +887,8 @@ function update(next) {
     dealTimer=setTimeout(async()=>{try {update(await request('state'));} catch {}},delay);
   }
   if(oldRoom && !state.room && page==='mesa') {page='salas';toast('La sala se ha cerrado.');}
+  awardFinishedGame();
+  if(charging||spinning) return;
   render();
 }
 async function mutate(path,data,goTable=false) {
@@ -407,7 +903,7 @@ async function mutate(path,data,goTable=false) {
     }
     if(path==='name') localStorage.setItem('mesa-name',next.user.name);
     if(goTable) page='mesa';
-    if(path==='leave') page='salas';
+    if(path==='leave') page=state?.room?.kind==='carom'?'sala-carom':'salas';
     selectedTile=null; closeModal(); update(next); render();
   } catch(e) {toast(e.message);}
   finally {busy=false;}
@@ -435,10 +931,38 @@ document.addEventListener('click',e=>{
     if(b.dataset.nav==='personaje' && page!=='personaje') avatarDraft=cleanAvatar(state.user.avatar);
     page=b.dataset.nav; selectedTile=null; closeModal(); render(); window.scrollTo(0,0);return;
   }
-  if(b.dataset.game) return showModal('game',b.dataset.game);
-  if(b.dataset.modal) return showModal(b.dataset.modal,b.dataset.kind);
-  if(b.dataset.practice) return mutate('create',{kind:b.dataset.practice,practice:true,capacity:2},true);
-  if(b.hasAttribute('data-shoot')) return mutate('action',{type:'shoot',angle:aim*Math.PI/180,power:power/100});
+  if(b.dataset.game) {
+    if(b.dataset.game==='carom') return enterCaromHall();
+    return showModal('game',b.dataset.game);
+  }
+  if(b.dataset.modal) {
+    if(b.dataset.modal==='create'&&(b.dataset.kind==='carom'||selectedGame==='carom'&&page==='sala-carom')) return enterCaromHall();
+    return showModal(b.dataset.modal,b.dataset.kind);
+  }
+  if(b.dataset.practice) {
+    if(b.dataset.practice==='carom') return enterCaromHall();
+    return mutate('create',{kind:b.dataset.practice,practice:true,capacity:2},true);
+  }
+  if(b.hasAttribute('data-carom-play')) return findRandomCaromMatch();
+  if(b.hasAttribute('data-carom-create')) return showModal('carom-create');
+  if(b.hasAttribute('data-carom-solo')) return playSoloCarom();
+  if(b.hasAttribute('data-carom-help')) return showModal('carom-help');
+  if(b.dataset.caromJoin) {
+    if(b.dataset.locked==='1') return showModal('carom-join',b.dataset.caromJoin);
+    return mutate('join',{code:b.dataset.caromJoin,age:userAge()},true);
+  }
+  if(b.dataset.challenge) {
+    const rival=caromHall?.occupants.find(p=>p.id===b.dataset.challenge);
+    if(!rival) return;
+    selectedGame='carom';
+    return mutate('create',{kind:'carom',practice:true,capacity:2,turnSeconds:caromTurnSeconds,age:userAge(),rival:{name:rival.name,avatar:rival.avatar,level:rival.level,age:playerAge(rival)}},true);
+  }
+  if(b.dataset.turnSeconds) {
+    setCaromTurnSeconds(b.dataset.turnSeconds);
+    render();
+    return;
+  }
+  if(b.hasAttribute('data-spin-reset')) {spinX=0; spinY=0; updateSpin(); return;}
   if(b.dataset.join) return mutate('join',{code:b.dataset.join},true);
   if(b.dataset.tile!==undefined) {selectedTile=Number(b.dataset.tile);render();return;}
   if(b.dataset.playSide) return mutate('action',{type:'play',index:selectedTile,side:b.dataset.playSide});
@@ -451,12 +975,13 @@ document.addEventListener('click',e=>{
 document.addEventListener('submit',e=>{
   const f=e.target; e.preventDefault(); const data=Object.fromEntries(new FormData(f));
   if(f.id==='create-form') return mutate('create',{...data,private:!!data.private},true);
+  if(f.id==='carom-create-form') {
+    setCaromTurnSeconds(data.turnSeconds);
+    return mutate('create',{kind:'carom',capacity:2,private:!!data.password,password:data.password,turnSeconds:data.turnSeconds,caromTarget:data.caromTarget,age:userAge()},true);
+  }
+  if(f.id==='carom-join-form') return mutate('join',{...data,age:userAge()},true);
   if(f.id==='join-form') return mutate('join',data,true);
   if(f.id==='name-form') return mutate('name',data);
-});
-document.addEventListener('input',e=>{
-  if(e.target.id==='aim-range') {aim=Number(e.target.value);updateAim();}
-  if(e.target.id==='power-range') {power=Number(e.target.value);document.querySelector('#power-label').textContent=power+'%';}
 });
 document.addEventListener('change',e=>{
   if(e.target.id==='kind') {
@@ -465,21 +990,60 @@ document.addEventListener('change',e=>{
     if(e.target.value==='carom') cap.value='2';
   }
 });
-let aiming=false;
-function aimAt(e) {
-  const svg=document.querySelector('.carom-svg.aimable'), cue=state?.room?.game?.balls?.[state.room.me];
-  if(!svg||!cue) return;
-  const rect=svg.getBoundingClientRect(), x=(e.clientX-rect.left)*1000/rect.width, y=(e.clientY-rect.top)*500/rect.height;
-  aim=Math.round(Math.atan2(y-cue.y,x-cue.x)*180/Math.PI);
-  const range=document.querySelector('#aim-range'); if(range) range.value=aim;
+function tablePoint(e,svg) {
+  const rect=svg.getBoundingClientRect(), vb=svg.viewBox?.baseVal;
+  const x0=vb?vb.x:TABLE_VIEW.x, y0=vb?vb.y:TABLE_VIEW.y, w=vb?vb.width:TABLE_VIEW.w, h=vb?vb.height:TABLE_VIEW.h;
+  return {x:x0+(e.clientX-rect.left)*w/rect.width,y:y0+(e.clientY-rect.top)*h/rect.height};
+}
+function cueBall() {return state?.room?.game?.balls?.[state.room.me];}
+function canCharge() {
+  const g=state?.room?.game;
+  return page==='mesa'&&state?.room?.kind==='carom'&&g?.status==='playing'&&!g.replay&&g.turn===state.room.me;
+}
+function aimFromPointer(p,ball) {
+  const d=Math.hypot(p.x-ball.x,p.y-ball.y);
+  if(d>CUE_RADIUS+4) aim=Math.atan2(p.y-ball.y,p.x-ball.x);
   updateAim();
 }
+function tickCharge() {
+  if(!charging) return;
+  pull=Math.min(MAX_PULL,(Date.now()-chargeStart)/CHARGE_MS*MAX_PULL);
+  updateAim();
+  if(pull<MAX_PULL) chargeFrame=requestAnimationFrame(tickCharge);
+}
+function stopCharge(shoot) {
+  const power=pull/MAX_PULL, angle=aim;
+  charging=false; pull=0; chargeStart=0;
+  cancelAnimationFrame(chargeFrame);
+  updateAim();
+  if(shoot&&power>=MIN_POWER) {unlockAudio(); playSound('cue',{force:power}); localCueAt=Date.now(); mutate('action',{type:'shoot',angle,power,spinX,spinY});}
+  else render();
+}
+function playArea(target) {
+  return target?.closest?.('.carom-svg.aimable, .carom-rail');
+}
+document.addEventListener('pointerdown',()=>unlockAudio());
 document.addEventListener('pointerdown',e=>{
-  if(e.target.closest('.carom-svg.aimable')) {aiming=true;aimAt(e);}
+  if(e.target.closest?.('#spin-ball')&&canCharge()&&e.button<=0) {
+    e.preventDefault(); spinning=true; setSpinFromPointer(e); return;
+  }
+  const svg=document.querySelector('.carom-svg.aimable'), ball=cueBall();
+  if(!svg||!ball||!canCharge()||e.button>0||!playArea(e.target)) return;
+  e.preventDefault();
+  charging=true; pull=0; chargeStart=Date.now();
+  try {svg.setPointerCapture?.(e.pointerId);} catch {}
+  aimFromPointer(tablePoint(e,svg),ball);
+  tickCharge();
 });
-document.addEventListener('pointermove',e=>{if(aiming) aimAt(e);});
-document.addEventListener('pointerup',()=>{aiming=false;});
-document.addEventListener('pointercancel',()=>{aiming=false;});
+document.addEventListener('pointermove',e=>{
+  if(spinning) {setSpinFromPointer(e); return;}
+  const svg=document.querySelector('.carom-svg.aimable'), ball=cueBall();
+  if(!svg||!ball||!canCharge()) return;
+  if(!charging&&!playArea(e.target)) return;
+  aimFromPointer(tablePoint(e,svg),ball);
+});
+document.addEventListener('pointerup',()=>{spinning=false; if(charging) stopCharge(true);});
+document.addEventListener('pointercancel',()=>{spinning=false; if(charging) stopCharge(false);});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
 async function init() {
   try {
@@ -488,16 +1052,18 @@ async function init() {
     if(!out) {
       let saved=defaultAvatar;
       try {saved=cleanAvatar(JSON.parse(localStorage.getItem('mesa-avatar')));} catch {}
-      const created=await request('session',{name:localStorage.getItem('mesa-name')||'Invitado '+Math.floor(1000+Math.random()*9000),avatar:saved});
+      const created=await request('session',{name:localStorage.getItem('mesa-name')||'Invitado '+Math.floor(1000+Math.random()*9000),avatar:saved,levels:levelMap()});
       token=created.token; localStorage.setItem('mesa-token',token);
       const {token:_,...rest}=created; out=rest;
     }
     update(out);
+    syncLevels();
     if(state.room) {page='mesa';render();}
     setInterval(async()=>{
       if(busy||document.hidden) return;
       try {update(await request('state'));} catch {}
     },1200);
+    clockTimer=setInterval(()=>{if(!document.hidden) tickCaromClock();},250);
   } catch {app.innerHTML='<div class="load-error">No se pudo conectar al servidor. Recarga la página para reintentar.</div>';}
 }
 init();
